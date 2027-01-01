@@ -61,7 +61,7 @@ fn a_team_window_drafts_fix_and_capture_into_its_own_composer() {
     let w = &xade::i18n::EN.windows;
     let mut x = Xade::start(&[], [1280.0, 1700.0]);
     set_sandbox_exe(&x);
-    x.ui.get_by_label(w.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.wait_for("the New Multi-Session modal", |ui| {
         ui.query_by_label(w.mm_title_new).is_some()

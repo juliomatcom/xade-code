@@ -17,7 +17,7 @@ The QR code expires after one minute; **New code** makes another. A pasted answe
 ## What the phone can do
 
 - List your open and recent sessions, Multi-Sessions included, and read their transcripts as they stream. A chat opens on its latest messages; scroll up to load earlier ones.
-- Start a new chat with the pencil at the top: pick one of your open workspaces, then a ready CLI and a model (or the one you last used with it, with its effort and Auto mode), or one of your saved teams for a Multi-Session.
+- Start a new chat with the pencil at the top: pick one of your open workspaces, then tap a solo session on your last model and thinking level, or the team you last used there. Your other teams, CLIs, models and thinking levels are below.
 - Close a chat with the × in its header: it closes on the desktop too, window included, and stays in Recent.
 - Send a prompt, steer a running turn, and stop it. In a Multi-Session, type `@` to pick the member to send it to.
 - Attach files from the phone (up to 50 MB each) with the paperclip. They are saved in Xade Code's temporary attachments folder and added to the message as `#path`, like an attachment on the desktop.

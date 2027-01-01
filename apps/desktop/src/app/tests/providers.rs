@@ -553,3 +553,19 @@ fn six_providers_hide_and_select_independently() {
     assert_eq!((p, model.as_str()), (copilot, "auto"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_late_empty_lookup_or_a_stored_pick_never_replaces_what_is_known() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut app, dir) = two_provider_app(&rt);
+    let (claude, agy) = (ProviderId::Claude, ProviderId::Antigravity);
+    app.on_msg(UiMsg::LastProvider(Some(agy)));
+    app.on_msg(UiMsg::LastProvider(None));
+    assert_eq!(app.new_provider(), Some(agy));
+    app.on_msg(UiMsg::SoloPick(claude));
+    assert_eq!(app.new_provider(), Some(claude));
+    app.pick_solo((agy, "gemini".into(), xade_core::Effort::Default));
+    app.on_msg(UiMsg::SoloPick(claude));
+    assert_eq!(app.new_provider(), Some(agy), "picked while it was read");
+    let _ = std::fs::remove_dir_all(&dir);
+}

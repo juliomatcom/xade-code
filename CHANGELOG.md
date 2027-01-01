@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.76.0 - 2027-01-01
+
+### New ✨
+- **Start a solo session or your team with one click each**: the top bar now has two buttons side by side, one named after your model and one after your team. The team button starts the team you last used in that project, and its arrow starts another one. The arrow beside the solo button opens the same model picker as the message box, and the next sessions start on what you pick. The sidebar, the **+** beside tabs and the phone's New chat work the same way, and New chat on the phone now shows and sets the thinking level too. On the desktop, **Cmd+Shift+N** now starts your last team instead of opening the dialog. If a team member's CLI or model is not available, the team opens in the dialog so you can change it.
 
 ### Improvements 🙌
+- **A clearer first launch**: if you already used a CLI before installing Xade, new sessions start on the one you used last instead of the first one installed, and the session list shows an **Open a folder** button until a project is open. The model you pick beside the solo button is now remembered after a restart, even if you have not sent a message yet.
+- **Square menus everywhere**: the highlighted row in menus, dropdowns and right-click menus is now a plain rectangle that matches the menu around it. The team menus use the same rows and check mark as the model picker.
+- **A slimmer header on the phone web app**: the three bars are now two. The session title and the connection dot share the top bar, Auto is a rocket icon, and Close session is in the menu.
 - **The phone web app shows the same working line as the desktop**: each working agent gets a line with its hopping icon, what it is doing and for how long, in place of the old “Thinking…” text and jumping icon.
 
 ### Bug Fixes 🐛

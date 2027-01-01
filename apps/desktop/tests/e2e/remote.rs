@@ -72,7 +72,7 @@ fn a_phone_pairs_lists_sessions_and_drives_them() {
     });
 
     // And an open Multi-Session.
-    x.ui.get_by_label(i18n::EN.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.wait_for("the New Multi-Session modal", |ui| {
         ui.query_by_label(i18n::EN.windows.mm_title_new).is_some()

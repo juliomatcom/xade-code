@@ -405,6 +405,85 @@ pub(crate) fn popup_pos(trigger: Rect, size: egui::Vec2, screen: Rect) -> egui::
     pos2(x, y)
 }
 
+/// Height of a [`ListRow`].
+pub(crate) const LIST_ROW_H: f32 = 32.0;
+
+/// A line across a popup, between its parts.
+pub(crate) fn rule(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, theme::border());
+}
+
+/// A row of a popup's list.
+pub(crate) struct ListRow<'a> {
+    pub label: &'a str,
+    /// Muted text at the right end, in up to half the row.
+    pub detail: Option<&'a str>,
+    /// The choice in use: it has a check mark.
+    pub current: bool,
+    pub highlighted: bool,
+}
+
+impl ListRow<'_> {
+    pub(crate) fn show(self, ui: &mut egui::Ui) -> egui::Response {
+        let size = vec2(ui.available_width(), LIST_ROW_H);
+        let enabled = ui.is_enabled();
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+        resp.widget_info(|| {
+            let name = match self.detail {
+                Some(detail) => format!("{}, {detail}", self.label),
+                None => self.label.to_string(),
+            };
+            WidgetInfo::selected(Role::Button, enabled, self.current, name)
+        });
+        if self.highlighted || (enabled && resp.hovered()) || resp.has_focus() {
+            ui.painter()
+                .rect_filled(rect, CornerRadius::ZERO, theme::bg_hover());
+        }
+        if resp.has_focus() {
+            // The choice in use is filled too: the outline tells where the keyboard is.
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::ZERO,
+                Stroke::new(1.0, theme::accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let mut inner = rect.shrink2(vec2(10.0, 0.0));
+        let most = inner.width() / 2.0;
+        let mut at_end = |text: &str, style: TextStyle, color| {
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                text.into(),
+                style.resolve(ui.style()),
+                color,
+            );
+            job.wrap = egui::text::TextWrapping::truncate_at_width(most);
+            let text = ui.painter().layout_job(job);
+            let at = pos2(
+                inner.right() - text.size().x,
+                inner.center().y - text.size().y / 2.0,
+            );
+            ui.painter().galley(at, text, color);
+            inner.max.x = at.x - 8.0;
+        };
+        if self.current {
+            at_end(icons::APPROVE, TextStyle::Button, theme::accent());
+        }
+        if let Some(detail) = self.detail {
+            at_end(detail, TextStyle::Small, theme::text_muted());
+        }
+        let inner = egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center));
+        // Not a scope: that would move the next row, and a popup would measure itself too short.
+        let label = RichText::new(self.label).color(theme::text());
+        ui.new_child(inner)
+            .add(egui::Label::new(label).truncate().selectable(false));
+        resp
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListKey {
     /// Enter: take the highlighted row.

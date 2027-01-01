@@ -511,6 +511,7 @@ pub(super) fn detail(
                 ui.add(
                     egui::TextEdit::singleline(&mut modal.name)
                         .id_salt("team_name")
+                        .char_limit(xade_core::MAX_TEAM_NAME_LEN)
                         .desired_width(260.0),
                 ),
                 t.teams_rename_field,
@@ -529,6 +530,7 @@ pub(super) fn detail(
                 ui.add(
                     egui::TextEdit::singleline(&mut form.name)
                         .hint_text(t.teams_name_hint)
+                        .char_limit(xade_core::MAX_TEAM_NAME_LEN)
                         .desired_width(260.0),
                 ),
                 t.teams_name_field,

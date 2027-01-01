@@ -64,7 +64,7 @@ pub use team::{
     join_team_instructions, lead_rule, resolve_style, role_snapshot, split_team_instructions,
     unknown_handles, validate_team, worktree_member_identity, worktree_rule, SavedTeam,
     SavedTeamMember, TeamInstructions, TeamSetup, TeamStyle, TeamValidationError, BUILT_IN_ROLES,
-    LEAD_ROLE, MAX_ROLE_LEN, WORKTREE_PREVIEW_PATH,
+    LEAD_ROLE, MAX_ROLE_LEN, MAX_TEAM_NAME_LEN, WORKTREE_PREVIEW_PATH,
 };
 pub use token_rate::{TextWeights, TokenCounting, TokenMeter};
 pub use tools::{

@@ -7,10 +7,12 @@ use std::collections::HashMap;
 
 use xade_core::{
     MemberRole, MultiMemberSpec, MultiSessionId, SavedTeam, SavedTeamMember, SessionId, TeamId,
+    MAX_TEAM_NAME_LEN,
 };
 use xade_runtime::{ManagerCmd, TeamRef};
 
 use crate::app::{App, SessionVm};
+use crate::ui::search_select::ListRow;
 use crate::workspace::WindowKind;
 
 /// The order the store lists teams in.
@@ -149,6 +151,29 @@ pub fn team_handle_list(team: &SavedTeam) -> String {
     format_handle_list(&team_handles(team))
 }
 
+/// Tallest list of teams in a menu before it scrolls.
+pub(crate) const TEAM_LIST_HEIGHT: f32 = 320.0;
+
+/// A saved team in a menu: its name, then its handles. True when clicked.
+pub(crate) fn team_menu_row(
+    ui: &mut egui::Ui,
+    team: &SavedTeam,
+    current: bool,
+    enabled: bool,
+) -> bool {
+    let handles = team_handle_list(team);
+    let row = ListRow {
+        label: &crate::ui::clip(&team.name, MAX_TEAM_NAME_LEN),
+        detail: Some(&handles),
+        current,
+        highlighted: current,
+    };
+    ui.add_enabled_ui(enabled, |ui| row.show(ui))
+        .inner
+        .on_hover_text(format!("{}\n{handles}", team.name))
+        .clicked()
+}
+
 fn format_handle_list(handles: &[String]) -> String {
     let tagged: Vec<String> = handles.iter().map(|h| format!("@{h}")).collect();
     tagged.join(" \u{b7} ")
@@ -244,6 +269,8 @@ impl App {
         if let Some(multi) = self.multi_sessions.get_mut(&multi_id) {
             multi.multi.team_id = Some(team_id);
             multi.naming_team = None;
+            let ws = multi.multi.workspace_id;
+            self.note_team_used(ws, Some(team_id));
         }
         self.sync_team_links();
         self.refresh_cards();

@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use xade_core::ids::ProviderId;
-use xade_core::model::SessionStatus;
+use xade_core::model::{Effort, SessionStatus};
 
 pub const PROTOCOL_VERSION: u32 = 8;
 
@@ -54,6 +54,9 @@ pub enum RemoteRole {
 pub struct RemoteWorkspace {
     pub id: String,
     pub name: String,
+    /// The saved team to offer first here; absent from older desktops and with no team.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_team: Option<String>,
 }
 
 /// A model a new single session can start on.
@@ -61,6 +64,9 @@ pub struct RemoteWorkspace {
 pub struct RemoteModel {
     pub id: String,
     pub label: String,
+    /// Its thinking levels, `default` first; absent from older desktops and with no choice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<Effort>,
 }
 
 /// A ready agent CLI a new single session can run on.
@@ -71,6 +77,11 @@ pub struct RemoteProvider {
     /// Its models, in its own order; empty when it lists none.
     #[serde(default)]
     pub models: Vec<RemoteModel>,
+    /// The model and thinking level its next solo session starts with; absent from older desktops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_effort: Option<Effort>,
 }
 
 /// A saved team a new multi-session can start from; `handles` in roster order.
@@ -437,6 +448,9 @@ pub enum HostMsg {
         workspaces: Vec<RemoteWorkspace>,
         providers: Vec<RemoteProvider>,
         teams: Vec<RemoteTeam>,
+        /// The CLI to offer first; absent from older desktops.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        next_provider: Option<ProviderId>,
     },
     /// The session a `NewSession` or `NewMulti` started; the phone subscribes to it.
     Created {
@@ -545,6 +559,9 @@ pub enum ClientMsg {
         provider: ProviderId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// The thinking level for `model`; ignored without one. Older phones leave it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<Effort>,
     },
     /// Starts a multi-session in an open workspace from a saved team. Since protocol 3.
     NewMulti {

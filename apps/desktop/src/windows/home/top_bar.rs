@@ -1,7 +1,10 @@
 //! The top bar: view toggle, search, scope and provider dropdowns.
 
 use super::*;
+use crate::agents::teams::{team_menu_row, TEAM_LIST_HEIGHT};
+use crate::chat::composer::{effort_label, reconcile_effort, Choice, ModelPicker, Pick};
 use crate::settings::background;
+use crate::ui::search_select::{rule, ListRow};
 
 /// Height of every chip and control in the top bar: the standard button height.
 pub(super) fn top_bar_item_height(ui: &egui::Ui) -> f32 {
@@ -314,8 +317,20 @@ pub(super) fn settings_button(app: &mut App, ui: &mut egui::Ui) {
 
 /// Fixed width of the workspace scope dropdown so switching projects never shifts the top bar.
 const SCOPE_DROPDOWN_WIDTH: f32 = 136.0;
-/// Maximum width of the provider dropdown; sized to the widest available provider up to this cap.
-const PROVIDER_MAX_WIDTH: f32 = 136.0;
+/// Room the team and solo buttons share in the smallest window, arrows included; more would push
+/// the centered toggle aside. A wider window gives them half of what it adds, up to the maximum.
+const START_MIN_ROOM: f32 = 250.0;
+const START_MAX_ROOM: f32 = 380.0;
+/// The solo button's part of that room when both names are cut; a short team name leaves it more.
+const SOLO_SHARE: f32 = 0.53;
+/// Inner width of the menu of teams.
+const TEAM_MENU_WIDTH: f32 = 328.0;
+/// Most characters of a model's name on the solo button.
+const SOLO_MODEL_CHARS: usize = 24;
+/// Extra room after each start button, over the group's own spacing.
+const START_GAP: f32 = 6.0;
+/// Width of a start button's arrow.
+const START_ARROW_WIDTH: f32 = 18.0;
 
 pub(super) fn scope_dropdown(app: &mut App, ui: &mut egui::Ui) {
     let t = &crate::i18n::t().windows;
@@ -368,13 +383,7 @@ pub(super) fn set_scope(app: &mut App, scope: Option<WorkspaceId>) {
     }
 }
 
-/// The accessible name of an icon-only button, which would otherwise be its glyph.
-fn named(button: &egui::Response, enabled: bool, name: &str) {
-    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
-}
-
-/// Open session, New Session and terminal/multi actions in one chip pill, then the standalone
-/// provider chip.
+/// The solo and team buttons, then the terminal and search actions, in one chip pill.
 pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
     let t = &crate::i18n::t().windows;
     let item_h = top_bar_item_height(ui);
@@ -389,41 +398,17 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 ui.spacing_mut().button_padding.y = pad_y;
-                provider_dropdown(app, ui, inner_h);
-                let enabled = app.home.scope.is_some() && app.new_provider().is_some();
-                let new = ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(icons::with(icons::NEW_SESSION, t.top_session))
-                            .fill(theme::selected_button(theme::active_fill(), theme::border()).0)
-                            .with_class(theme::TINTED_CLASS)
-                            .min_size(egui::vec2(0.0, inner_h)),
-                    )
-                    .on_disabled_hover_text(t.top_select_workspace)
-                    .on_hover_text((t.top_new_session_tip)(&keymap::shortcut_text(
-                        Action::NewSession,
-                    )));
-                named(&new, enabled, t.top_new_session);
-                if new.clicked() {
-                    app.new_session();
-                }
-                let disabled_tip = if app.home.scope.is_none() {
-                    t.top_select_workspace
-                } else {
-                    t.top_no_provider
-                };
-                let multi_tip =
-                    (t.top_new_multi_tip)(&keymap::shortcut_text(Action::NewMultiSession));
-                let multi_btn = ui
-                    .add_enabled_ui(enabled, |ui| {
-                        ghost_icon_sized(ui, icons::MULTI, t.top_multi, false, inner_h)
-                    })
-                    .inner
-                    .on_disabled_hover_text(disabled_tip)
-                    .on_hover_text(multi_tip);
-                if multi_btn.clicked() {
-                    app.open_multi_create();
-                }
+                let wider = ui.ctx().content_rect().width() - crate::MIN_WINDOW_SIZE[0];
+                let room = (START_MIN_ROOM + wider / 2.0).clamp(START_MIN_ROOM, START_MAX_ROOM);
+                let team = team_label(app);
+                let arrow = app.next_team(app.home.scope).is_some();
+                let team_width = start_width(ui, &team, false, arrow);
+                // Whole points: the rest is then never a hair less than the team's uncut width.
+                let solo_room = (room - team_width.min(room * (1.0 - SOLO_SHARE))).floor();
+                let solo = solo_button(app, ui, inner_h, solo_room);
+                ui.add_space(START_GAP);
+                team_button(app, ui, &team, inner_h, room - solo);
+                ui.add_space(START_GAP);
                 let terminal_tip =
                     (t.top_new_terminal_tip)(&keymap::shortcut_text(Action::NewTerminal));
                 if ghost_icon_sized(ui, icons::TERMINAL, t.top_new_terminal, false, inner_h)
@@ -450,6 +435,246 @@ pub(super) fn session_controls(app: &mut App, ui: &mut egui::Ui) {
     );
 }
 
+/// Tooltip of a button that starts workspace `ws`'s team, or the new-team dialog without one.
+pub(crate) fn team_tip(app: &App, ws: Option<WorkspaceId>) -> String {
+    let t = &crate::i18n::t().windows;
+    let key = keymap::shortcut_text(Action::NewMultiSession);
+    match app.next_team(ws) {
+        Some(team) => (t.top_team_tip)(&team.name, &key),
+        None => (t.top_new_team_tip)(&key),
+    }
+}
+
+/// Tooltip of a button that starts saved team `id`.
+pub(crate) fn named_team_tip(app: &App, id: xade_core::TeamId) -> String {
+    let name = app.saved_team(id).map_or("", |team| team.name.as_str());
+    (crate::i18n::t().windows.tab_team_tip)(name)
+}
+
+/// One half-and-half start button: the label starts at once, the arrow chooses what.
+struct StartButton<'a> {
+    icon: Option<egui::Image<'static>>,
+    label: &'a str,
+    /// The widest it may be, arrow included; a longer label is cut.
+    max_width: f32,
+    height: f32,
+    enabled: bool,
+    tip: String,
+    off_tip: &'a str,
+    /// Accessible names of the button and its arrow.
+    name: &'a str,
+    menu_name: &'a str,
+}
+
+impl StartButton<'_> {
+    /// The widest it gets: its label uncut, within `max_width`.
+    fn width(&self, ui: &egui::Ui, arrow: bool) -> f32 {
+        start_width(ui, self.label, self.icon.is_some(), arrow).min(self.max_width)
+    }
+
+    /// Draws it. Returns whether the label was clicked, and the arrow's response if it has one.
+    fn show(self, ui: &mut egui::Ui, arrow: bool) -> (bool, Option<egui::Response>) {
+        let pad = ui.spacing().button_padding.x.min(7.0);
+        let arrow_w = if arrow { START_ARROW_WIDTH } else { 0.0 };
+        let width = (self.width(ui, arrow) - arrow_w).floor();
+        let radius = theme::BUTTON_RADIUS;
+        let (fill, stroke) = theme::selected_button(theme::active_fill(), theme::border());
+        let size = egui::vec2(width, self.height);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.spacing_mut().button_padding.x = pad;
+            let button = match self.icon {
+                // The name gives way, never the pencil.
+                Some(icon) => egui::Button::new((
+                    RichText::new(icons::NEW_SESSION),
+                    icon,
+                    egui::AtomExt::atom_shrink(self.label, true),
+                )),
+                None => egui::Button::new(icons::with(icons::NEW_SESSION, self.label)),
+            }
+            .truncate()
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius {
+                ne: if arrow { 0 } else { radius },
+                se: if arrow { 0 } else { radius },
+                ..egui::CornerRadius::same(radius)
+            })
+            .with_class(theme::TINTED_CLASS)
+            .min_size(size);
+            let main = ui
+                .allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_max_width(width);
+                    ui.add_enabled(self.enabled, button)
+                })
+                .inner
+                .on_hover_text(self.tip)
+                .on_disabled_hover_text(self.off_tip);
+            main.widget_info(|| {
+                let mut info =
+                    egui::WidgetInfo::labeled(egui::Role::Button, self.enabled, self.name);
+                info.current_text_value = Some(self.label.to_owned());
+                info
+            });
+            let arrow = arrow.then(|| {
+                ui.spacing_mut().button_padding.x = 0.0;
+                let arrow = egui::Button::new("")
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(egui::CornerRadius {
+                        nw: 0,
+                        sw: 0,
+                        ..egui::CornerRadius::same(radius)
+                    })
+                    .with_class(theme::TINTED_CLASS)
+                    .min_size(egui::vec2(START_ARROW_WIDTH, self.height));
+                let arrow = ui.add(arrow);
+                controls::paint_centered_glyph(
+                    ui,
+                    arrow.rect,
+                    icons::EXPANDED,
+                    crate::settings::config::DEFAULT_FONT_SIZE - 2.0,
+                    theme::text_muted(),
+                );
+                arrow.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, self.menu_name)
+                });
+                arrow
+            });
+            (main.clicked(), arrow)
+        })
+        .inner
+    }
+}
+
+/// What a start button takes uncut: the pencil, a CLI mark, its label and its arrow.
+fn start_width(ui: &egui::Ui, label: &str, mark: bool, arrow: bool) -> f32 {
+    let pad = ui.spacing().button_padding.x.min(7.0);
+    let text = if mark {
+        let gap = ui.spacing().icon_spacing;
+        button_text_width(ui, icons::NEW_SESSION)
+            + button_text_width(ui, label)
+            + PROVIDER_ICON_SIZE
+            + 2.0 * gap
+    } else {
+        button_text_width(ui, &icons::with(icons::NEW_SESSION, label))
+    };
+    let arrow = if arrow { START_ARROW_WIDTH } else { 0.0 };
+    (text + 2.0 * pad + 2.0).ceil() + arrow
+}
+
+fn button_text_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    ui.painter()
+        .layout_no_wrap(text.to_owned(), font, theme::text())
+        .size()
+        .x
+}
+
+fn team_label(app: &App) -> String {
+    let team = app.next_team(app.home.scope);
+    let name = team.map_or(crate::i18n::t().windows.top_new_team, |team| {
+        team.name.as_str()
+    });
+    icons::with(
+        icons::MULTI,
+        &crate::ui::clip(name, xade_core::MAX_TEAM_NAME_LEN),
+    )
+}
+
+/// Starts the workspace's team; the arrow lists every saved team.
+fn team_button(app: &mut App, ui: &mut egui::Ui, label: &str, height: f32, max_width: f32) {
+    enum Chosen {
+        Start(xade_core::TeamId),
+        New,
+        Manage,
+    }
+    let t = &crate::i18n::t().windows;
+    let enabled = app.action_enabled(Action::NewMultiSession);
+    let current_id = app.next_team(app.home.scope).map(|team| team.id);
+    let mut pick = None;
+    let menu = current_id.map(|current| {
+        let (teams, pick) = (&app.saved_teams, &mut pick);
+        move |ui: &mut egui::Ui| {
+            ui.set_width(TEAM_MENU_WIDTH);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical()
+                .max_height(TEAM_LIST_HEIGHT)
+                .show(ui, |ui| {
+                    for team in teams.iter().filter(|team| !team.members.is_empty()) {
+                        if team_menu_row(ui, team, team.id == current, enabled) {
+                            *pick = Some(Chosen::Start(team.id));
+                            ui.close();
+                        }
+                    }
+                });
+            rule(ui);
+            let mut action = |ui: &mut egui::Ui, label: String, enabled, chosen| {
+                let row = ListRow {
+                    label: &label,
+                    detail: None,
+                    current: false,
+                    highlighted: false,
+                };
+                if ui
+                    .add_enabled_ui(enabled, |ui| row.show(ui))
+                    .inner
+                    .clicked()
+                {
+                    *pick = Some(chosen);
+                    ui.close();
+                }
+            };
+            let new = icons::with(icons::PLUS, t.top_team_menu_new);
+            action(ui, new, enabled, Chosen::New);
+            let manage = icons::with(icons::MULTI, t.top_team_menu_manage);
+            action(ui, manage, true, Chosen::Manage);
+        }
+    });
+    let (clicked, arrow) = StartButton {
+        icon: None,
+        label,
+        max_width,
+        height,
+        enabled,
+        tip: team_tip(app, app.home.scope),
+        off_tip: start_off_tip(app),
+        name: t.top_team,
+        menu_name: t.top_team_menu,
+    }
+    .show(ui, menu.is_some());
+    if let (Some(arrow), Some(menu)) = (arrow, menu) {
+        // The model picker's frame.
+        let frame = egui::Frame::new()
+            .fill(theme::bg_raised())
+            .stroke(egui::Stroke::new(1.0, theme::border_strong()))
+            .inner_margin(6);
+        let open = egui::Popup::menu(&arrow).frame(frame).show(menu).is_some();
+        if !open {
+            arrow.on_hover_text(t.top_team_menu);
+        }
+    }
+    if clicked {
+        app.run_action(Action::NewMultiSession);
+    }
+    match pick {
+        Some(Chosen::Start(id)) => app.start_saved_team(id),
+        Some(Chosen::New) => app.open_multi_create(),
+        Some(Chosen::Manage) => app.open_teams(None, Tab::Members),
+        None => {}
+    }
+}
+
+/// Why nothing can start now.
+fn start_off_tip(app: &App) -> &'static str {
+    let t = &crate::i18n::t().windows;
+    if app.home.scope.is_none() {
+        t.top_select_workspace
+    } else {
+        t.top_no_provider
+    }
+}
+
 /// A provider's CLI symbol sized for a text row, tinted like everywhere else.
 pub(crate) fn provider_icon(ctx: &egui::Context, id: ProviderId) -> Option<egui::Image<'static>> {
     let tex = crate::chat::conversation::cli_symbol(ctx, id)?;
@@ -459,93 +684,101 @@ pub(crate) fn provider_icon(ctx: &egui::Context, id: ProviderId) -> Option<egui:
 
 pub(super) const PROVIDER_ICON_SIZE: f32 = 16.0;
 
-/// Picks the provider of new sessions; hidden unless two or more providers are available
-/// (including the Local setup entry when Local is not ready yet).
-pub(super) fn provider_dropdown(app: &mut App, ui: &mut egui::Ui, height: f32) {
+/// Starts a solo session on the last model; the arrow opens the message box's model picker, whose
+/// pick is what the next click starts. Returns the button's width.
+pub(super) fn solo_button(app: &mut App, ui: &mut egui::Ui, height: f32, max_width: f32) -> f32 {
+    let t = &crate::i18n::t().windows;
     let ids = app.selectable_providers();
-    let local_setup = app.local.is_some() && !ids.contains(&ProviderId::Local);
-    let Some(current) = app
-        .new_provider()
-        .filter(|_| ids.len() + usize::from(local_setup) > 1)
-    else {
-        return;
-    };
-    let mut picked = None;
-    let mut open_local = false;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let max_label_w = ids
+    let current = app.new_provider_of(&ids);
+    let name = current.map_or(t.top_new_session, |id| app.provider_name(id));
+    let models = current.map_or_else(Vec::new, |id| app.provider_models(id));
+    let (model_id, effort) =
+        current.map_or_else(Default::default, |id| app.next_model(id, &models));
+    let model = models
         .iter()
-        .copied()
-        .chain(local_setup.then_some(ProviderId::Local))
-        .map(|id| {
-            let text = format!("{} {}", app.provider_name(id), icons::EXPANDED);
-            ui.painter()
-                .layout_no_wrap(text, font.clone(), theme::text())
-                .size()
-                .x
-        })
-        .fold(0.0_f32, f32::max);
-    let trigger_w = (max_label_w
-        + PROVIDER_ICON_SIZE
-        + ui.spacing().icon_spacing
-        + 2.0 * ui.spacing().button_padding.x
-        + 2.0)
-        .min(PROVIDER_MAX_WIDTH);
-    let current_name = app.provider_name(current);
-    let label = format!("{current_name} {}", icons::EXPANDED);
-    let trigger = match provider_icon(ui.ctx(), current) {
-        Some(icon) => egui::Button::new((icon, label)),
-        None => egui::Button::new(label),
+        .find(|m| m.id == model_id)
+        .map_or(model_id.as_str(), |m| m.label.as_str());
+    let label = match model {
+        "" => name.to_owned(),
+        model => crate::ui::clip(model, SOLO_MODEL_CHARS),
+    };
+    let efforts = current.map_or_else(Vec::new, |id| app.effort_levels_in(id, &models, &model_id));
+    let effort = reconcile_effort(effort, &efforts);
+    let mut starts = vec![name];
+    if !model.is_empty() {
+        starts.push(model);
     }
-    .truncate()
-    .fill(egui::Color32::TRANSPARENT)
-    .with_class(theme::TINTED_CLASS)
-    .min_size(egui::vec2(trigger_w, height));
-    let (btn, _) = ui
-        .allocate_ui_with_layout(
-            egui::vec2(trigger_w, height),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.set_min_width(trigger_w);
-                ui.set_max_width(trigger_w);
-                egui::containers::menu::MenuButton::from_button(trigger).ui(ui, |ui| {
-                    for id in ids {
-                        let name = app.provider_name(id);
-                        let row = match provider_icon(ui.ctx(), id) {
-                            Some(icon) => egui::Button::selectable(id == current, (icon, name)),
-                            None => egui::Button::selectable(id == current, name),
-                        };
-                        if ui.add(row).clicked() {
-                            picked = Some(id);
-                            ui.close();
-                        }
-                    }
-                    if local_setup {
-                        let name = app.provider_name(ProviderId::Local);
-                        let row = match provider_icon(ui.ctx(), ProviderId::Local) {
-                            Some(icon) => egui::Button::selectable(false, (icon, name)),
-                            None => egui::Button::selectable(false, name),
-                        };
-                        if ui.add(row).clicked() {
-                            open_local = true;
-                            ui.close();
-                        }
-                    }
-                })
-            },
-        )
-        .inner;
-    btn.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "");
-        info.current_text_value = Some(current_name.to_owned());
-        info
-    });
-    if picked.is_some() {
-        app.home.provider_pick = picked;
+    if effort != xade_core::Effort::Default {
+        starts.push(effort_label(effort));
     }
-    if open_local {
-        app.open_local_models_modal();
+    let button = StartButton {
+        icon: current.and_then(|id| provider_icon(ui.ctx(), id)),
+        label: &label,
+        max_width,
+        height,
+        enabled: app.action_enabled(Action::NewSession),
+        tip: (t.top_solo_tip)(
+            &starts.join(" \u{b7} "),
+            &keymap::shortcut_text(Action::NewSession),
+        ),
+        off_tip: start_off_tip(app),
+        name: t.top_new_session,
+        menu_name: t.top_solo_menu,
+    };
+    let width = button.width(ui, current.is_some());
+    let (clicked, arrow) = button.show(ui, current.is_some());
+    if clicked {
+        app.new_session();
     }
+    let (Some(provider), Some(arrow)) = (current, arrow) else {
+        return width;
+    };
+    let choices = || {
+        // A Local still to set up is listed with no models, for its way to the setup screen.
+        let setup = app.local.is_some() && !ids.contains(&ProviderId::Local);
+        let listed = ids.iter().copied();
+        listed
+            .chain(setup.then_some(ProviderId::Local))
+            .map(|id| Choice {
+                provider: id,
+                name: app.provider_name(id),
+                models: app.provider_models(id),
+            })
+            .collect()
+    };
+    let picker = ModelPicker {
+        id: egui::Id::unique("solo_model"),
+        provider,
+        provider_name: name,
+        models: &models,
+        model_id: &model_id,
+        effort,
+        efforts: &efforts,
+        model_locked: false,
+        choices: &choices,
+        switch_blocked: None,
+        switching: false,
+        tip: "",
+    };
+    if !picker.is_open(ui) {
+        arrow.clone().on_hover_text(t.top_solo_menu);
+    }
+    let (to, model_id) = match picker.show_from(ui, &arrow) {
+        Some(Pick::Model(model)) => (provider, model),
+        Some(Pick::Switch { provider, model_id }) => (provider, model_id),
+        Some(Pick::Effort(effort)) => {
+            app.pick_solo((provider, model_id, effort));
+            return width;
+        }
+        Some(Pick::ManageLocal) => {
+            app.open_local_models_modal();
+            return width;
+        }
+        None => return width,
+    };
+    let effort = reconcile_effort(effort, &app.model_effort_levels(to, &model_id));
+    app.pick_solo((to, model_id, effort));
+    width
 }
 
 /// Label colour of a provider on cards; only Claude has a theme colour of its own.

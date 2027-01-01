@@ -18,6 +18,8 @@ mod msg;
 mod preview;
 pub(crate) mod provider_switch;
 mod providers;
+pub(crate) use providers::next_model_of;
+use providers::FIRST_IMPORT_WAIT;
 mod restore;
 mod rewind;
 mod session_vm;
@@ -1014,7 +1016,9 @@ impl App {
         app.refresh_workspaces();
         app.refresh_cards();
         app.load_saved_quota();
-        app.load_last_provider();
+        app.load_last_provider(FIRST_IMPORT_WAIT);
+        app.load_last_teams();
+        app.load_last_models();
         editor::warm_syntax(&app.rt);
         if let Some(root) = initial_workspace {
             app.opening_initial_workspace = true;
@@ -1892,7 +1896,8 @@ impl App {
             UiMsg::DbStats { gen, result } => self.on_db_stats(gen, result),
             UiMsg::Usage { gen, result } => self.on_usage(gen, result),
             UiMsg::NoSessions => {
-                if self.sessions.is_empty() && self.multi_sessions.is_empty() {
+                let opening = self.deferred_new_session.is_some();
+                if !opening && self.sessions.is_empty() && self.multi_sessions.is_empty() {
                     self.open_guide();
                 }
             }
@@ -1908,8 +1913,28 @@ impl App {
             }
             UiMsg::LastProvider(p) => {
                 self.last_provider_loaded = true;
-                self.home.last_provider = p;
+                // A lookup that waited in vain never clears what a later one found.
+                self.home.last_provider = p.or(self.home.last_provider);
                 self.maybe_create_deferred_session();
+            }
+            UiMsg::SoloPick(provider) => {
+                // A pick made while it was read is newer.
+                self.home.provider_pick.get_or_insert(provider);
+            }
+            UiMsg::LastModels(stored) => {
+                // A choice made while they were read is newer.
+                for (provider, model, effort) in stored {
+                    let known = self.home.last_models.entry(provider);
+                    known.or_insert((model, effort));
+                }
+            }
+            UiMsg::LastTeams(stored) => {
+                // A team used while the list was read is newer than what was stored.
+                for (ws, team) in stored {
+                    if !self.home.last_teams.iter().any(|(id, _)| *id == ws) {
+                        self.home.last_teams.push((ws, team));
+                    }
+                }
             }
             UiMsg::Report(report) => self.report(report),
             UiMsg::Warn(message) => self.warn(message),

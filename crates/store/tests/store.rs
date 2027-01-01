@@ -218,7 +218,7 @@ fn a_database_from_before_message_providers_opens_unchanged_and_gains_the_column
          DROP TABLE turn_usage;
          DROP TABLE multi_sessions;
          DROP TABLE check_runs;
-         DROP TABLE turn_checks;
+         DROP TABLE turn_checks; DROP TABLE solo_picks;
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE messages DROP COLUMN starts_turn;
@@ -661,7 +661,7 @@ fn check_runs_migration_adds_the_table_to_an_older_database() {
     f.writer.flush().unwrap();
     let conn = rusqlite::Connection::open(&f.path).unwrap();
     conn.execute_batch(
-        "DROP TABLE check_runs; DROP TABLE turn_checks; DROP TABLE parked_conversations;
+        "DROP TABLE check_runs; DROP TABLE turn_checks; DROP TABLE solo_picks; DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE sessions DROP COLUMN worktree_path;
          ALTER TABLE sessions DROP COLUMN worktree_landed_at;
@@ -703,7 +703,7 @@ fn v24_turn_checks_migration_and_round_trip() {
     f.writer.flush().unwrap();
     let conn = rusqlite::Connection::open(&f.path).unwrap();
     conn.execute_batch(
-        "DROP TABLE turn_checks;
+        "DROP TABLE turn_checks; DROP TABLE solo_picks;
          PRAGMA user_version = 23;",
     )
     .unwrap();
@@ -712,7 +712,7 @@ fn v24_turn_checks_migration_and_round_trip() {
     let writer = StoreWriter::spawn(&f.path).unwrap();
     let reader = StoreReader::open(&f.path).unwrap();
     writer.flush().unwrap();
-    assert_eq!(user_version(&f.path), 24);
+    assert_eq!(user_version(&f.path), SCHEMA_VERSION);
     let (session, _) = block_on(reader.load_session(sid)).unwrap();
     assert_eq!(session.title, "turn checks");
     assert!(block_on(reader.turn_checks(sid)).unwrap().is_empty());
@@ -845,7 +845,7 @@ fn check_runs_branch_migration_and_round_trip() {
     let conn = rusqlite::Connection::open(&f.path).unwrap();
     conn.execute_batch(
         "DROP TABLE check_runs;
-         DROP TABLE turn_checks;
+         DROP TABLE turn_checks; DROP TABLE solo_picks;
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE sessions DROP COLUMN worktree_path;
@@ -1308,6 +1308,47 @@ fn last_model_choice_and_last_provider_are_per_provider() {
     assert_eq!(
         block_on(g.reader.last_provider()).unwrap(),
         Some(ProviderId::Claude)
+    );
+}
+
+#[test]
+fn last_teams_gives_each_workspace_its_latest_team() {
+    use xade_core::{MultiSession, MultiSessionId};
+    let f = Fixture::new();
+    f.writer.flush().unwrap();
+    assert!(block_on(f.reader.last_teams()).unwrap().is_empty());
+    let (older, newer) = (xade_core::TeamId::new(), xade_core::TeamId::new());
+    let now = OffsetDateTime::now_utc();
+    for (team, age) in [(Some(newer), 10), (Some(older), 30), (None, 1)] {
+        let at = now - time::Duration::minutes(age);
+        let id = MultiSessionId::new();
+        let mut member = session(f.ws, "opus", at);
+        member.multi_session_id = Some(id);
+        member.agent_handle = Some("opus".into());
+        f.writer
+            .send(WriteOp::InsertMultiSession {
+                multi: MultiSession {
+                    id,
+                    workspace_id: f.ws,
+                    title: String::new(),
+                    preview_snippet: String::new(),
+                    created_at: at,
+                    updated_at: at,
+                    team_id: team,
+                    archived: false,
+                    roles: Vec::new(),
+                    style: None,
+                    inline_instructions: None,
+                },
+                members: vec![member],
+            })
+            .unwrap();
+    }
+    f.writer.flush().unwrap();
+    assert_eq!(
+        block_on(f.reader.last_teams()).unwrap(),
+        [(f.ws, newer)],
+        "a newer one-off does not count"
     );
 }
 
@@ -3297,7 +3338,7 @@ fn a_database_from_before_scheduled_runs_gains_the_column() {
          ALTER TABLE multi_sessions DROP COLUMN archived;
          DROP TABLE turn_usage;
          DROP TABLE check_runs;
-         DROP TABLE turn_checks;
+         DROP TABLE turn_checks; DROP TABLE solo_picks;
          DROP TABLE parked_conversations;
          ALTER TABLE sessions DROP COLUMN handoff_after_seq;
          ALTER TABLE multi_sessions DROP COLUMN roles;
@@ -4257,4 +4298,61 @@ fn a_conversation_that_cannot_resume_starts_over_with_everything() {
     assert_eq!(s.provider_session_id.as_deref(), Some("c2"));
     assert_eq!(conv.parked.len(), 1);
     assert_eq!(conv.parked[0].provider_session_id, "c1");
+}
+
+#[test]
+fn an_imported_session_gives_the_last_provider_only_without_an_xade_one() {
+    let f = Fixture::new();
+    let (_, mut op) = import_op(&f, "p1", "past", &["question"], 1);
+    if let WriteOp::ImportSession { session, .. } = &mut op {
+        session.provider_id = ProviderId::Codex;
+        session.origin = SessionOrigin::Codex;
+    }
+    f.writer.send(op).unwrap();
+    f.writer.flush().unwrap();
+    let last = || block_on(f.reader.last_provider()).unwrap();
+    assert_eq!(last(), Some(ProviderId::Codex));
+    add_provider_session(&f, ProviderId::Claude, "opus", 1_000_000);
+    f.writer.flush().unwrap();
+    assert_eq!(last(), Some(ProviderId::Claude), "older, but Xade's own");
+}
+
+#[test]
+fn a_solo_pick_is_the_next_choice_until_a_newer_session() {
+    let f = Fixture::new();
+    let pick = |provider, model: &str| {
+        f.writer
+            .send(WriteOp::SaveSoloPick {
+                provider,
+                model_id: model.into(),
+                effort: Effort::High,
+            })
+            .unwrap();
+        f.writer.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    let choice = |p| block_on(f.reader.last_model_choice(p)).unwrap();
+    assert!(block_on(f.reader.solo_pick()).unwrap().is_none());
+    add_provider_session(&f, ProviderId::Claude, "opus", 30);
+    pick(ProviderId::Claude, "sonnet");
+    pick(ProviderId::Codex, "gpt");
+    assert_eq!(
+        block_on(f.reader.solo_pick()).unwrap(),
+        Some(ProviderId::Codex)
+    );
+    let claude = choice(ProviderId::Claude).unwrap();
+    assert_eq!((claude.0.as_str(), claude.1), ("sonnet", Effort::High));
+    assert_eq!(
+        choice(ProviderId::Codex).unwrap(),
+        ("gpt".into(), Effort::High, false)
+    );
+    // A session used after the pick is the later choice; the picked provider stays.
+    add_provider_session(&f, ProviderId::Codex, "gpt-mini", -1_000_000);
+    f.writer.flush().unwrap();
+    assert_eq!(choice(ProviderId::Codex).unwrap().0, "gpt-mini");
+    pick(ProviderId::Claude, "haiku");
+    assert_eq!(
+        block_on(f.reader.solo_pick()).unwrap(),
+        Some(ProviderId::Claude)
+    );
 }

@@ -108,7 +108,7 @@ While Computer Use is on, `Ctrl+Alt+Shift+K` (`⌃⌥⇧K` on macOS) works from 
 | Key | Default | Action |
 |---|---|---|
 | `new_session` | `cmd+t` | New session in the selected workspace |
-| `new_multi_session` | `cmd+shift+n` | New multi-session in the selected workspace |
+| `new_multi_session` | `cmd+shift+n` | New session with the team last used in the selected workspace, or the new-team dialog with no saved team |
 | `new_terminal` | `cmd+shift+t` | New terminal |
 | `open_picker` | `cmd+shift+p` | Open session picker |
 | `search_sessions` | `cmd+shift+f` | Fuzzy search sessions |

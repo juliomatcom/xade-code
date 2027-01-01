@@ -6,9 +6,14 @@ A Multi-Session is a team of models in one window, all working on the same proje
 
 ## Start a team
 
-Select a workspace in the sidebar, then click the team button (two people) in the top bar or press Cmd+Shift+N (Ctrl+Shift+N off macOS).
+Select a workspace in the sidebar. The top bar has two buttons side by side: the first starts a solo session with one model, the second a team. Each names what it starts; hover a cut name to see it whole. The arrow beside the solo button opens the same model picker as the message box: what you pick there, or in a solo session's message box, is what the next solo session starts on.
 
-![The New Multi-Session dialog with three members](images/multi-session-new.webp)
+- **Click the team button** (two people), or press Cmd+Shift+N (Ctrl+Shift+N off macOS), to start the saved team you last used in this workspace. With no saved team it reads **New team** and opens the dialog below.
+- **Click its arrow** to start another saved team, set up a **New team…** or manage your teams.
+- The same button is on each open project in the sidebar. The **+** beside a team's tab starts that team again; right-click it for a solo session.
+- If a member's CLI or model is not available, the team opens in the dialog instead, with that member marked, so you can change it.
+
+![The New Team Session dialog with three members](images/multi-session-new.webp)
 
 To keep a team for next time, save it; see [Saved Teams](teams.md).
 

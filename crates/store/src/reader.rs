@@ -8,8 +8,9 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use time::OffsetDateTime;
 use xade_core::{
     Delivery, Effort, LocalCheckRun, Message, MultiMemberBadge, MultiSession, MultiSessionId,
-    ProviderId, QuotaWindow, ScheduleStatus, Session, SessionId, SessionOrigin, TeamMessage,
-    TeamMessageKind, TeamStyle, TurnCheckRun, TurnModel, UsageTotals, Workspace, WorkspaceId,
+    ProviderId, QuotaWindow, ScheduleStatus, Session, SessionId, SessionOrigin, TeamId,
+    TeamMessage, TeamMessageKind, TeamStyle, TurnCheckRun, TurnModel, UsageTotals, Workspace,
+    WorkspaceId,
 };
 
 use crate::schema::{self, to_u64};
@@ -94,15 +95,21 @@ impl StoreReader {
     }
 
     /// Model, effort and Auto mode of the most recently updated standalone session `provider`
-    /// has in Xade Code; another provider's model id is never returned.
+    /// has in Xade Code, or the model and effort of a later solo pick; another provider's model id is never returned.
     pub async fn last_model_choice(
         &self,
         provider: ProviderId,
     ) -> Result<Option<(String, Effort, bool)>, StoreError> {
         self.with_conn(move |c| {
             Ok(c.query_row(
-                "SELECT model_id, effort, auto_mode FROM sessions
-                 WHERE origin = 'xade' AND multi_session_id IS NULL AND provider_id = ?1
+                "WITH last AS (
+                    SELECT model_id, effort, auto_mode, updated_at FROM sessions
+                    WHERE origin = 'xade' AND multi_session_id IS NULL AND provider_id = ?1
+                    ORDER BY updated_at DESC LIMIT 1)
+                 SELECT model_id, effort, auto_mode, updated_at FROM last
+                 UNION ALL
+                 SELECT model_id, effort, COALESCE((SELECT auto_mode FROM last), 0), updated_at
+                    FROM solo_picks WHERE provider_id = ?1
                  ORDER BY updated_at DESC LIMIT 1",
                 [schema::provider_str(provider)],
                 |r| {
@@ -118,17 +125,65 @@ impl StoreReader {
         .await
     }
 
-    /// Provider of the most recently updated standalone session created in Xade Code.
+    /// Provider of the most recently updated standalone session created in Xade Code, else of the
+    /// latest one imported from a CLI.
     pub async fn last_provider(&self) -> Result<Option<ProviderId>, StoreError> {
         self.with_conn(|c| {
+            let latest = |origin: &str| {
+                c.query_row(
+                    &format!(
+                        "SELECT provider_id FROM sessions
+                         WHERE {origin} multi_session_id IS NULL
+                         ORDER BY updated_at DESC LIMIT 1"
+                    ),
+                    [],
+                    |r| schema::parse_provider(0, &r.get::<_, String>(0)?),
+                )
+                .optional()
+            };
+            Ok(match latest("origin = 'xade' AND")? {
+                Some(provider) => Some(provider),
+                None => latest("")?,
+            })
+        })
+        .await
+    }
+
+    /// The provider last picked for solo sessions (`WriteOp::SaveSoloPick`).
+    pub async fn solo_pick(&self) -> Result<Option<ProviderId>, StoreError> {
+        self.with_conn(|c| {
             Ok(c.query_row(
-                "SELECT provider_id FROM sessions
-                 WHERE origin = 'xade' AND multi_session_id IS NULL
-                 ORDER BY updated_at DESC LIMIT 1",
+                "SELECT provider_id FROM solo_picks ORDER BY updated_at DESC LIMIT 1",
                 [],
                 |r| schema::parse_provider(0, &r.get::<_, String>(0)?),
             )
             .optional()?)
+        })
+        .await
+    }
+
+    /// The saved team each workspace's latest team session started from, latest workspace first.
+    /// A team deleted since is still listed.
+    pub async fn last_teams(&self) -> Result<Vec<(WorkspaceId, TeamId)>, StoreError> {
+        self.with_conn(|c| {
+            let mut stmt = c.prepare(
+                "SELECT workspace_id, team_id, MAX(updated_at) AS used FROM multi_sessions
+                 WHERE team_id IS NOT NULL GROUP BY workspace_id ORDER BY used DESC",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    schema::parse_uuid(0, &r.get::<_, String>(0)?)?,
+                    r.get::<_, String>(1)?,
+                ))
+            })?;
+            let mut teams = Vec::new();
+            for row in rows {
+                let (workspace, team) = row?;
+                if let Ok(team) = team.parse() {
+                    teams.push((WorkspaceId(workspace), team));
+                }
+            }
+            Ok(teams)
         })
         .await
     }

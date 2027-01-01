@@ -1146,6 +1146,7 @@ impl Relay {
         workspace_id: &str,
         provider: ProviderId,
         model: Option<String>,
+        effort: Option<xade_core::Effort>,
     ) -> Vec<HostMsg> {
         let Some((ws_id, cwd)) = self.open_workspace(workspace_id) else {
             return vec![create_failed(
@@ -1177,7 +1178,17 @@ impl Relay {
             }
         }
         let (cmd_tx, reader) = (self.deps.cmd_tx.clone(), self.deps.reader.clone());
-        if !crate::app::create_session(cmd_tx, reader, ws_id, cwd, ready, model).await {
+        // Without a model: what the desktop's own button would start.
+        let choice = match model {
+            Some(model) => Some((model, effort.unwrap_or_default())),
+            None => {
+                let launch = self.launch.borrow();
+                let at = launch.providers.iter().position(|p| p.id() == provider);
+                let next = at.map(|i| launch.next_model(i, &ready.models()));
+                next.filter(|(model, _)| !model.is_empty())
+            }
+        };
+        if !crate::app::create_session(cmd_tx, reader, ws_id, cwd, ready, choice).await {
             return vec![create_failed(
                 request_id,
                 "pick a model for that CLI on the desktop first",
@@ -1938,8 +1949,9 @@ impl Relay {
                 workspace_id,
                 provider,
                 model,
+                effort,
             } => {
-                self.new_session(request_id, &workspace_id, provider, model)
+                self.new_session(request_id, &workspace_id, provider, model, effort)
                     .await
             }
             ClientMsg::NewMulti {
@@ -2990,6 +3002,9 @@ mod tests {
             }],
             providers: vec![std::sync::Arc::new(xade_claude::ClaudeProvider::new())],
             teams: vec![team.clone()],
+            next_teams: vec![Some(team.id)],
+            next_provider: Some(ProviderId::Claude),
+            last_models: vec![Some(("opus".into(), xade_core::Effort::High))],
         };
         let (tx, rx) = tokio::sync::watch::channel(launch);
         let rewind = Arc::new(RewindStore::new(dir.path().join("rewind")));
@@ -3058,6 +3073,7 @@ mod tests {
             workspaces,
             providers,
             teams,
+            next_provider,
         } = l.relay.launchers()
         else {
             panic!("not launchers");
@@ -3067,6 +3083,16 @@ mod tests {
         assert_eq!(providers[0].id, ProviderId::Claude);
         assert_eq!(teams[0].name, "pair");
         assert_eq!(teams[0].handles.len(), 2);
+        assert_eq!(workspaces[0].next_team, Some(teams[0].id.clone()));
+        assert_eq!(next_provider, Some(ProviderId::Claude));
+        assert_eq!(providers[0].next_model.as_deref(), Some("opus"));
+        assert!(
+            providers[0]
+                .models
+                .iter()
+                .any(|m| m.efforts.len() > 1 && m.efforts[0] == xade_core::Effort::Default),
+            "the phone can choose a thinking level"
+        );
     }
 
     #[tokio::test]
@@ -3079,6 +3105,7 @@ mod tests {
                 workspace_id: l.ws.0.to_string(),
                 provider: ProviderId::Claude,
                 model: None,
+                effort: None,
             })
             .await;
         assert!(out.is_empty());
@@ -3086,8 +3113,15 @@ mod tests {
             ManagerCmd::Create {
                 workspace_id,
                 provider,
+                model_id,
+                effort,
                 ..
             } => {
+                // No model asked for: the one on the desktop's own button.
+                assert_eq!(
+                    (model_id.as_str(), effort),
+                    ("opus", xade_core::Effort::High)
+                );
                 assert_eq!(workspace_id, l.ws);
                 assert_eq!(provider, ProviderId::Claude);
             }
@@ -3187,12 +3221,14 @@ mod tests {
                 workspace_id: Uuid::new_v4().to_string(),
                 provider: ProviderId::Claude,
                 model: None,
+                effort: None,
             },
             ClientMsg::NewSession {
                 request_id: "x".into(),
                 workspace_id: ws.clone(),
                 provider: ProviderId::Codex,
                 model: None,
+                effort: None,
             },
             ClientMsg::NewMulti {
                 request_id: "x".into(),
@@ -3222,6 +3258,7 @@ mod tests {
                 workspace_id: l.ws.0.to_string(),
                 provider: ProviderId::Claude,
                 model: None,
+                effort: None,
             })
             .await;
         assert!(l.relay.expire_creates().is_empty());
@@ -3265,17 +3302,28 @@ mod tests {
     async fn a_phone_session_starts_on_the_model_picked_and_refuses_unknown_ones() {
         use xade_core::AgentProvider;
         let mut l = launching();
-        let model = xade_claude::ClaudeProvider::new().models()[0].id.clone();
+        let models = xade_claude::ClaudeProvider::new().models();
+        let thinks =
+            |m: &&xade_core::ModelOption| m.effort_levels.contains(&xade_core::Effort::High);
+        let model = models
+            .iter()
+            .find(thinks)
+            .expect("a thinking model")
+            .id
+            .clone();
         let ask = |model: &str| ClientMsg::NewSession {
             request_id: "m".into(),
             workspace_id: l.ws.0.to_string(),
             provider: ProviderId::Claude,
             model: Some(model.into()),
+            effort: Some(xade_core::Effort::High),
         };
         let (good, bad) = (ask(&model), ask("no-such-model"));
         assert!(l.relay.on_client(good).await.is_empty());
         match l.cmds.try_recv().expect("create") {
-            ManagerCmd::Create { model_id, .. } => assert_eq!(model_id, model),
+            ManagerCmd::Create {
+                model_id, effort, ..
+            } => assert_eq!((model_id, effort), (model, xade_core::Effort::High)),
             _ => panic!("not a create"),
         }
         assert!(matches!(

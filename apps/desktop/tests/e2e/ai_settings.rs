@@ -225,7 +225,7 @@ fn background_screenshot() {
         x.settle();
         // Several windows and Home: one picture runs through them all.
         let w = &xade::i18n::EN.windows;
-        x.ui.get_by_label(w.top_multi).click();
+        x.open_new_team();
         x.wait_for("the New Multi-Session modal", |ui| {
             ui.query_by_label(w.mm_start).is_some()
         });

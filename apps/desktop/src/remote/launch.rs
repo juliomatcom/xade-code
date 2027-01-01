@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
-use xade_core::{AgentProvider, SavedTeam, Workspace};
+use xade_core::{AgentProvider, Effort, ModelOption, ProviderId, SavedTeam, TeamId, Workspace};
 use xade_remote::{HostMsg, RemoteModel, RemoteProvider, RemoteTeam, RemoteWorkspace};
 
 use crate::app::App;
+use crate::chat::composer::{effort_choices, reconcile_effort};
 
 #[derive(Default, Clone)]
 pub struct Launch {
@@ -16,11 +17,18 @@ pub struct Launch {
     /// The CLIs that passed their preflight.
     pub providers: Vec<Arc<dyn AgentProvider>>,
     pub teams: Vec<SavedTeam>,
+    /// The team to offer first in each of `workspaces`.
+    pub next_teams: Vec<Option<TeamId>>,
+    /// The CLI to offer first.
+    pub next_provider: Option<ProviderId>,
+    /// The model and thinking level last chosen on each of `providers`; read by `next_model`.
+    pub last_models: Vec<Option<(String, Effort)>>,
 }
 
 impl Launch {
     pub fn from_app(app: &App) -> Self {
         let ready = app.selectable_providers();
+        let listed = app.providers.iter().map(|p| p.id());
         Self {
             workspaces: app
                 .home
@@ -36,7 +44,30 @@ impl Launch {
                 .cloned()
                 .collect(),
             teams: app.saved_teams.clone(),
+            next_teams: app
+                .home
+                .workspaces
+                .iter()
+                .filter(|w| w.is_open)
+                .map(|w| app.next_team(Some(w.id)).map(|t| t.id))
+                .collect(),
+            next_provider: app.new_provider_of(&ready),
+            last_models: listed
+                .filter(|id| ready.contains(id))
+                .map(|id| app.home.last_models.get(&id).cloned())
+                .collect(),
         }
+    }
+
+    /// What the next solo session on the `i`th of `providers`, which offers `models`, starts with.
+    pub fn next_model(&self, i: usize, models: &[ModelOption]) -> (String, Effort) {
+        let last = self.last_models.get(i).and_then(Option::as_ref);
+        let default = || {
+            self.providers
+                .get(i)
+                .map_or_else(String::new, |p| p.default_model())
+        };
+        crate::app::next_model_of(last, models, default)
     }
 
     /// Whether the phone would see the same thing. Runs every frame while sharing: no allocation.
@@ -52,6 +83,9 @@ impl Launch {
                 .zip(&other.providers)
                 .all(|(a, b)| a.id() == b.id())
             && self.teams == other.teams
+            && self.next_teams == other.next_teams
+            && self.next_provider == other.next_provider
+            && self.last_models == other.last_models
     }
 
     pub fn wire(&self) -> HostMsg {
@@ -59,25 +93,48 @@ impl Launch {
             workspaces: self
                 .workspaces
                 .iter()
-                .map(|w| RemoteWorkspace {
+                .enumerate()
+                .map(|(i, w)| RemoteWorkspace {
                     id: w.id.0.to_string(),
                     name: w.display_name.clone(),
+                    next_team: self
+                        .next_teams
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .map(|t| t.0.to_string()),
                 })
                 .collect(),
             providers: self
                 .providers
                 .iter()
-                .map(|p| RemoteProvider {
-                    id: p.id(),
-                    name: p.display_name().to_string(),
-                    models: p
-                        .models()
-                        .into_iter()
-                        .map(|m| RemoteModel {
-                            id: m.id,
-                            label: m.label,
-                        })
-                        .collect(),
+                .enumerate()
+                .map(|(i, p)| {
+                    let (models, all) = (p.models(), p.effort_levels());
+                    let next = Some(self.next_model(i, &models)).filter(|(id, _)| !id.is_empty());
+                    RemoteProvider {
+                        id: p.id(),
+                        name: p.display_name().to_string(),
+                        next_model: next.as_ref().map(|(id, _)| id.clone()),
+                        next_effort: next.as_ref().map(|(id, effort)| {
+                            reconcile_effort(*effort, &effort_choices(&models, id, &all))
+                        }),
+                        models: models
+                            .iter()
+                            .map(|m| {
+                                let efforts = effort_choices(&models, &m.id, &all);
+                                RemoteModel {
+                                    id: m.id.clone(),
+                                    label: m.label.clone(),
+                                    efforts: if efforts.len() > 1 {
+                                        efforts
+                                    } else {
+                                        Vec::new()
+                                    },
+                                }
+                            })
+                            .collect(),
+                    }
                 })
                 .collect(),
             teams: self
@@ -91,6 +148,7 @@ impl Launch {
                     providers: t.members.iter().map(|m| m.provider_id).collect(),
                 })
                 .collect(),
+            next_provider: self.next_provider,
         }
     }
 }

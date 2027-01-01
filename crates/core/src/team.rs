@@ -13,6 +13,8 @@ pub const LEAD_ROLE: &str = "Lead";
 /// Built-in roles, in menu order. Stored in English whatever the UI language is.
 pub const BUILT_IN_ROLES: [&str; 5] = ["Lead", "Planner", "Builder", "Reviewer", "Researcher"];
 pub const MAX_ROLE_LEN: usize = 40;
+/// Most characters a team name field takes; a longer stored name still loads and is shown cut.
+pub const MAX_TEAM_NAME_LEN: usize = 32;
 
 /// How a team works together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

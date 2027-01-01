@@ -87,10 +87,14 @@ pub struct HomeState {
     pub preflight: HashMap<ProviderId, Result<(), ProviderError>>,
     /// Providers whose startup preflight still runs in the background.
     pub pending: std::collections::HashSet<ProviderId>,
-    /// The provider chosen in the top bar for new sessions; memory only.
+    /// The provider chosen in the top bar for new sessions, kept across restarts.
     pub provider_pick: Option<ProviderId>,
-    /// Provider of the latest Xade Code session, the default for new ones.
+    /// Provider of the latest session, the default for new ones.
     pub last_provider: Option<ProviderId>,
+    /// The model and thinking level last chosen on each provider, for its next solo session.
+    pub last_models: HashMap<ProviderId, (String, xade_core::Effort)>,
+    /// The saved team last used in each workspace, latest first; may name deleted teams.
+    pub last_teams: Vec<(WorkspaceId, xade_core::TeamId)>,
     /// `None` lists every origin.
     pub origin: Option<SessionOrigin>,
     pub importing: bool,

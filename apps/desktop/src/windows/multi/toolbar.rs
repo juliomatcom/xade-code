@@ -151,10 +151,7 @@ pub(super) fn team_controls(
     if let Some(team) = vm.saved_team.clone() {
         let mut edit = None;
         let mut sent = None;
-        let mut name: String = team.name.chars().take(TEAM_BADGE_CHARS).collect();
-        if name.len() < team.name.len() {
-            name.push('\u{2026}');
-        }
+        let name = crate::ui::clip(&team.name, TEAM_BADGE_CHARS);
         let trigger = egui::Button::new(
             RichText::new(icons::with(icons::MULTI, &name))
                 .small()
@@ -250,6 +247,7 @@ pub(super) fn team_controls(
         egui::TextEdit::singleline(name)
             .id(id)
             .hint_text(tw.multi_team_name_hint)
+            .char_limit(xade_core::MAX_TEAM_NAME_LEN)
             .desired_width(160.0),
     );
     // The field takes the keyboard as it appears.

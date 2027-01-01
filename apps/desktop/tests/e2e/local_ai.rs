@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use xade::icons;
@@ -111,19 +112,20 @@ fn has(ui: &Harness<'static, xade::App>, label: &str) -> bool {
     ui.query_by_label(label).is_some()
 }
 
-/// The provider list always offers Local at the end; clicking it before anything is installed
-/// opens the Local Models screen, which shows this machine, hides what does not fit until asked,
+/// The solo button's model picker always offers Local; before anything is installed its entry leads
+/// to the Local Models screen, which shows this machine, hides what does not fit until asked,
 /// and lists the builds of any repo with split models grouped as one.
 #[test]
 fn the_local_models_screen_judges_models_by_the_hardware_and_fetches_any_repo() {
     let mut x = Xade::start_with_local(&[], [1280.0, 1100.0], |d| local(d, false, None));
     x.wait_for("the provider picker", picker_shown_in);
-    x.ui.get_all_by_role(egui::accesskit::Role::ComboBox)
-        .find(|n| n.value().as_deref() == Some("Fake"))
-        .expect("provider picker")
+    x.ui.get_by_label(xade::i18n::EN.windows.top_solo_menu)
         .click();
     x.settle();
-    x.ui.get_by_label("Local AI").click();
+    x.ui.get_by_role_and_label(Role::Button, "Local AI").click();
+    x.settle();
+    x.ui.get_by_role_and_label(Role::Button, xade::i18n::EN.chat.composer_manage_local)
+        .click();
     x.wait_for("the Local Models screen", |ui| {
         ui.query_by_label(xade::i18n::EN.agents.local_title)
             .is_some()
@@ -205,8 +207,7 @@ fn an_installed_model_makes_local_a_provider_and_deleting_it_takes_it_away() {
 }
 
 fn picker_shown_in(ui: &Harness<'static, xade::App>) -> bool {
-    ui.get_all_by_role(egui::accesskit::Role::ComboBox)
-        .any(|n| n.value().as_deref() == Some("Fake"))
+    has(ui, xade::i18n::EN.windows.top_solo_menu)
 }
 
 /// A model a session is loading cannot be deleted: the screen says so and the files stay.

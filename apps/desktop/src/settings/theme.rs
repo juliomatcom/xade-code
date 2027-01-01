@@ -847,6 +847,8 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
             .stack
             .iter()
             .any(|node| matches!(node.kind(), Some(UiKind::Menu | UiKind::Popup)));
+        // Menus and dropdowns are square, their rows' highlight too.
+        let radius = CornerRadius::same(if in_menu { 0 } else { BUTTON_RADIUS });
         let tinted = args.classes.has_class(TINTED_CLASS.as_str());
         if tinted {
             frame.stroke.color = match args.state {
@@ -875,7 +877,7 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
         }
         if args.classes.has_class(ROW_CLASS.as_str()) {
             frame.stroke.color = Color32::TRANSPARENT;
-            frame.corner_radius = CornerRadius::same(BUTTON_RADIUS);
+            frame.corner_radius = radius;
             if args.classes.has_class(Button::CLASS_SELECTED.as_str()) {
                 frame.fill = bg_row_selected();
             }
@@ -891,9 +893,7 @@ impl StyleProvider<ButtonStyle> for ButtonLook {
                 active_fill()
             };
         }
-        if !in_menu {
-            frame.corner_radius = CornerRadius::same(BUTTON_RADIUS);
-        }
+        frame.corner_radius = radius;
         if args.classes.has_class(PILL_CLASS.as_str()) {
             style.atom_layout.min_size = egui::Vec2::ZERO;
             style.atom_layout.text_style =

@@ -61,6 +61,11 @@ impl App {
         handoff: Option<HandoffNote>,
     ) {
         let id = session.id;
+        self.note_model_choice((
+            session.provider_id,
+            session.model_id.clone(),
+            session.effort,
+        ));
         self.computer.forget(id);
         if let Some(vm) = self.sessions.get_mut(&id) {
             // A message sent since is the new provider's.

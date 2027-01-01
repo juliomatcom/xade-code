@@ -595,6 +595,69 @@ impl App {
         true
     }
 
+    /// The saved team the team button starts in `ws`: the one last used there, else last used
+    /// anywhere, else the first saved one.
+    pub(crate) fn next_team(&self, ws: Option<WorkspaceId>) -> Option<&SavedTeam> {
+        let usable = |id: TeamId| self.saved_team(id).filter(|t| !t.members.is_empty());
+        let last = &self.home.last_teams;
+        last.iter()
+            .filter(|(id, _)| Some(*id) == ws)
+            .chain(last)
+            .find_map(|(_, team)| usable(*team))
+            .or_else(|| self.saved_teams.iter().find(|t| !t.members.is_empty()))
+    }
+
+    /// Remembers `team` as the one last used in `ws`.
+    pub(crate) fn note_team_used(&mut self, ws: WorkspaceId, team: Option<TeamId>) {
+        let Some(team) = team else {
+            return;
+        };
+        self.home.last_teams.retain(|(id, _)| *id != ws);
+        self.home.last_teams.insert(0, (ws, team));
+    }
+
+    /// Starts the selected workspace's `next_team`, or opens the new-team dialog when none is
+    /// saved.
+    pub(crate) fn new_team_session(&mut self) {
+        match self.next_team(self.home.scope).map(|t| t.id) {
+            Some(id) => self.start_saved_team(id),
+            None => self.open_multi_create(),
+        }
+    }
+
+    /// Starts a session of saved team `id` in the selected workspace. A team with a member that
+    /// cannot run here opens in the new-team dialog instead, which marks that member.
+    pub(crate) fn start_saved_team(&mut self, id: TeamId) {
+        let Some(team) = self.saved_team(id).cloned() else {
+            return;
+        };
+        let providers = self.selectable_providers();
+        let ready = team.members.iter().all(|m| {
+            crate::windows::multi::modal::usable(self, &providers, m.provider_id, &m.model_id)
+        });
+        if !ready {
+            if let Some(mut draft) = self.new_multi_draft() {
+                draft.pick(Some(&team));
+                self.multi_create = Some(draft);
+                return;
+            }
+        }
+        // Says why when there is no workspace or provider.
+        self.start_team(&team);
+    }
+
+    /// Chooses what the next solo sessions start on, across restarts.
+    pub(crate) fn pick_solo(&mut self, choice: composer::ModelChoice) {
+        self.home.provider_pick = Some(choice.0);
+        let (provider, model_id, effort) = choice.clone();
+        let _ = self.writer.send(WriteOp::SaveSoloPick {
+            provider,
+            model_id,
+            effort,
+        });
+        self.note_model_choice(choice);
+    }
+
     /// Opens the multi-session dialog pre-filled from an existing single session.
     pub fn open_promote_multi(&mut self, session_id: SessionId) {
         let Some(vm) = self.sessions.get(&session_id) else {
@@ -697,7 +760,11 @@ impl App {
         let Some(provider_id) = self.new_provider() else {
             return;
         };
-        self.new_session_with(ws_id, provider_id, None);
+        // Without one yet, the store's last choice; never a model the provider no longer offers.
+        let known = self.home.last_models.contains_key(&provider_id);
+        let choice =
+            known.then(|| self.next_model(provider_id, &self.provider_models(provider_id)));
+        self.new_session_with(ws_id, provider_id, choice);
     }
 
     /// A new chat on a Local model, in the selected folder or else the first open one. `false`
@@ -718,17 +785,17 @@ impl App {
             self.warn(crate::i18n::t().app.warn_local_needs_folder);
             return false;
         };
-        self.new_session_with(ws_id, ProviderId::Local, Some(model_id));
+        self.new_session_with(ws_id, ProviderId::Local, Some((model_id, Effort::Default)));
         true
     }
 
-    /// Creates a session in `ws_id` on `provider_id`: on `model` if given, else with the model,
+    /// Creates a session in `ws_id` on `provider_id`: on `choice` if given, else with the model,
     /// effort and Auto mode of the last one of that provider, across restarts.
     pub(super) fn new_session_with(
         &mut self,
         ws_id: WorkspaceId,
         provider_id: ProviderId,
-        model: Option<String>,
+        choice: Option<(String, Effort)>,
     ) {
         let Some(provider) = self.provider(provider_id).cloned() else {
             return;
@@ -742,7 +809,7 @@ impl App {
             ws.root_path.clone(),
         );
         self.rt
-            .spawn(create_session(cmd_tx, reader, ws_id, cwd, provider, model));
+            .spawn(create_session(cmd_tx, reader, ws_id, cwd, provider, choice));
     }
 
     /// Opens a stored session (spawning it when not live) and shows it.
@@ -1037,7 +1104,7 @@ pub(crate) async fn create_session(
     ws_id: WorkspaceId,
     cwd: PathBuf,
     provider: Arc<dyn AgentProvider>,
-    model: Option<String>,
+    choice: Option<(String, Effort)>,
 ) -> bool {
     let provider_id = provider.id();
     let last = reader
@@ -1047,8 +1114,8 @@ pub(crate) async fn create_session(
             tracing::warn!(error = %e, "could not read the last model choice");
             None
         });
-    let (model_id, effort, auto_mode) = match (model, last) {
-        (Some(model), last) => (model, xade_core::Effort::Default, last.is_some_and(|l| l.2)),
+    let (model_id, effort, auto_mode) = match (choice, last) {
+        (Some((model, effort)), last) => (model, effort, last.is_some_and(|l| l.2)),
         (None, last) => {
             last.unwrap_or((provider.default_model(), xade_core::Effort::Default, false))
         }

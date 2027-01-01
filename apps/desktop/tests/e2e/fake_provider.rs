@@ -332,6 +332,15 @@ impl FakeProvider {
 
     /// A second provider to have beside the first, with nothing to import.
     pub fn codex(cwd: &Path) -> Self {
+        Self::codex_with(cwd, &[])
+    }
+
+    /// Like `codex`, already having `history`.
+    pub fn codex_with(cwd: &Path, history: &[(&str, &[(Role, &str)])]) -> Self {
+        let mut own = Self::new(cwd, history);
+        for past in &mut own.history {
+            past.model_id = "codex-model".into();
+        }
         FakeProvider {
             id: ProviderId::Codex,
             name: "Fake Codex",
@@ -341,7 +350,7 @@ impl FakeProvider {
             ],
             // Each provider's own ids.
             next_id: AtomicU64::new(1_000),
-            ..Self::new(cwd, &[])
+            ..own
         }
     }
 }

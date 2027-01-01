@@ -363,7 +363,7 @@ fn short_messages_without_containers_lie_on_the_right() {
 
     let w = &xade::i18n::EN.windows;
     let mut x = start_with(theme);
-    x.ui.get_by_label(w.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.ui.get_by_label(w.mm_start).click();
     x.wait_for("the team", |ui| {

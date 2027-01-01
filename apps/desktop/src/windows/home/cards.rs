@@ -51,6 +51,23 @@ pub fn grid(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.add_space(12.0);
     }
+    // Nothing can start without a folder, and past CLI sessions keep the guide closed.
+    let ready = app.selectable_providers();
+    let needs_folder = !ready.is_empty()
+        && app.home.pending.is_empty()
+        && !app.home.workspaces.iter().any(|w| w.is_open);
+    if needs_folder {
+        egui::Frame::new()
+            .fill(theme::glass(theme::bg_raised()))
+            .stroke(egui::Stroke::new(1.0, theme::border()))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                if crate::windows::guide::open_folder_step(ui, &ready) {
+                    app.open_chosen_folder();
+                }
+            });
+        ui.add_space(12.0);
+    }
     origin_filter(app, ui);
     let pages = app.home.total.div_ceil(u64::from(PAGE_SIZE)).max(1);
     egui::Panel::bottom("pager")
@@ -105,8 +122,9 @@ pub fn grid(app: &mut App, ui: &mut egui::Ui) {
     let mut delete: Option<SessionCard> = None;
     let mut open_window: Option<SessionCard> = None;
     let mut unarchive: Option<SessionCard> = None;
-    if app.home.cards.is_empty() {
-        let msg = if !app.home.search.trim().is_empty() {
+    let searching = !app.home.search.trim().is_empty();
+    if app.home.cards.is_empty() && (searching || !needs_folder) {
+        let msg = if searching {
             t.home_empty_search
         } else if !app.home.workspaces.iter().any(|w| w.is_open) {
             t.home_empty_no_directory
@@ -409,10 +427,7 @@ pub(super) fn card_ui(
         if card.multi_id().is_some() {
             crate::ui::controls::outlined_badge(ui, t.top_multi, theme::accent());
             if let Some(team) = card.team_id.and_then(|id| app.saved_team(id)) {
-                let mut label: String = team.name.chars().take(18).collect();
-                if label.len() < team.name.len() {
-                    label.push('\u{2026}');
-                }
+                let label = crate::ui::clip(&team.name, 18);
                 crate::ui::controls::badge(ui, &label, theme::accent());
             }
             ui.label(

@@ -17,6 +17,7 @@ import { NewChat, NewChatIcon } from "./NewChat.tsx";
 import type { Start } from "./NewChat.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { WaveGrid } from "./WaveGrid.tsx";
+import { AutoButton } from "./AutoButton.tsx";
 import { initialState, reduce } from "./store.ts";
 import { Uploads } from "./upload.ts";
 import { VoiceJobs, voiceMode } from "./voice.ts";
@@ -530,7 +531,7 @@ export default function App() {
     setCreateError(null);
     send(
       what.kind === "single"
-        ? { type: "new_session", request_id: requestId, workspace_id: workspace, provider: what.provider, ...(what.model ? { model: what.model } : {}) }
+        ? { type: "new_session", request_id: requestId, workspace_id: workspace, provider: what.provider, ...(what.model ? { model: what.model, effort: what.effort } : {}) }
         : { type: "new_multi", request_id: requestId, workspace_id: workspace, team_id: what.team },
     );
     // The desktop gives up after 20 s; a reply lost to a dropped link must not spin forever.
@@ -641,6 +642,19 @@ export default function App() {
         : paired
           ? t("status_pairing")
           : t("status_not_connected");
+  const dot = reconnecting ? "approval busy" : connected ? "running" : paired ? "approval" : "error";
+  // The title bar names the chat on screen; its second line is the connection while that has a problem.
+  const chat = connected && !newChat && !waiting ? opened : null;
+  const summary = chat ? state.sessions.find((s) => s.id === chat.id) : undefined;
+  const healthy = connected && !linkStale;
+  const single = chat?.kind === "single" ? chat.thread : null;
+  const closeSession = () => {
+    setMore(false);
+    // Always ask: a running turn stops with the session.
+    const status = single?.status ?? summary?.status;
+    if (!window.confirm(t(status === "streaming" || status === "starting" ? "close_running" : "close_confirm"))) return;
+    closeChat();
+  };
 
   let main;
   if (connected && newChat && state.launchers) {
@@ -678,7 +692,6 @@ export default function App() {
           protocol={state.protocol}
           send={send}
           attach={state.protocol >= 2 ? attach : undefined}
-          close={state.protocol >= 3 ? closeChat : undefined}
           loadOlder={state.protocol >= 3 ? loadOlder : undefined}
           voice={voiceApi}
         />
@@ -714,27 +727,32 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="top-left">
-          {connected && state.launchers && (
-            <button className="icon top-action" onClick={openNewChat} aria-label={t("new_chat")} title={t("new_chat")}>
-              <NewChatIcon />
-            </button>
-          )}
-          <button
-            className="icon top-action"
-            onClick={() => {
-              setMenu((v) => !v);
-              setCollapsed((v) => !v);
-            }}
-            aria-label={t("sessions_aria")}
-            title={t("sessions_aria")}
-          >
-            <ChatsIcon />
-          </button>
+        <button
+          className="icon top-action"
+          onClick={() => {
+            setMenu((v) => !v);
+            setCollapsed((v) => !v);
+          }}
+          aria-label={t("sessions_aria")}
+          title={t("sessions_aria")}
+        >
+          <ChatsIcon />
+        </button>
+        <div className="bar-title">
+          <b>{chat ? summary?.title || t("session") : "Xade Code"}</b>
+          <span className={`bar-sub${healthy ? "" : ` ${dot.split(" ")[0]}`}`} title={label}>
+            <span className={`dot ${dot}`} role="img" aria-label={label} />
+            <span>{(healthy && summary?.workspace) || label}</span>
+          </span>
         </div>
-        <span className={`conn${connected ? " on" : ""}`}>
-          <span className={`dot ${reconnecting ? "approval busy" : connected ? "running" : paired ? "approval" : "idle"}`} /> {label}
-        </span>
+        {single && state.protocol >= 8 && single.status !== "closed" && (
+          <AutoButton on={single.autoMode} onToggle={() => send({ type: "set_auto_mode", session_id: chat!.id, on: !single.autoMode })} />
+        )}
+        {connected && state.launchers && (
+          <button className="icon top-action" onClick={openNewChat} aria-label={t("new_chat")} title={t("new_chat")}>
+            <NewChatIcon />
+          </button>
+        )}
         <div className="more">
           <button className="icon" onClick={() => setMore((v) => !v)} aria-label={t("menu_aria")} aria-haspopup="menu" aria-expanded={more}>
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
@@ -745,6 +763,9 @@ export default function App() {
             <>
               <div className="scrim-menu" onClick={() => setMore(false)} />
               <div className="dropdown" role="menu">
+                {chat && state.protocol >= 3 && (
+                  <button role="menuitem" onClick={closeSession}>{t("close_session")}</button>
+                )}
                 <a
                   role="menuitem"
                   href={href("/")}

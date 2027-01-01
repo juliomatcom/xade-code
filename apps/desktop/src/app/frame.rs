@@ -200,6 +200,9 @@ impl App {
         {
             self.open_local_models_modal();
         }
+        if let Some(choice) = crate::chat::composer::take_model_choice(ctx) {
+            self.note_model_choice(choice);
+        }
         if let Some((_, at)) = &self.warning {
             let left = WARNING_TTL.saturating_sub(at.elapsed());
             if left.is_zero() {

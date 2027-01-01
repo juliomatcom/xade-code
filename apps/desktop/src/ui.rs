@@ -17,6 +17,14 @@ pub mod text_drag;
 pub mod theme_swatch;
 pub mod working;
 
+/// `s`, cut to `max` characters and "…" when longer.
+pub fn clip(s: &str, max: usize) -> String {
+    match s.char_indices().nth(max) {
+        Some((end, _)) => format!("{}\u{2026}", s[..end].trim_end()),
+        None => s.to_owned(),
+    }
+}
+
 /// Redraw interval of a spinner on screen.
 pub const SPINNER_FRAME: std::time::Duration = std::time::Duration::from_millis(50);
 

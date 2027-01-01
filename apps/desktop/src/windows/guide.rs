@@ -174,21 +174,10 @@ fn body(ui: &mut egui::Ui, rows: &[Row]) -> Option<GuideAction> {
     }
     ui.add_space(4.0);
     if !ready.is_empty() {
-        ui.label(
-            RichText::new(format!(
-                "{} {}",
-                icons::APPROVE,
-                (t.guide_ready)(&ready.join(", "))
-            ))
-            .color(theme::ok()),
-        );
+        ready_label(ui, &ready);
     }
     ui.horizontal(|ui| {
-        if !ready.is_empty()
-            && ui
-                .button(icons::with(icons::ADD_DIR, t.guide_open_folder))
-                .clicked()
-        {
+        if !ready.is_empty() && open_folder_button(ui) {
             action = Some(GuideAction::OpenFolder);
         }
         if ready.len() < rows.len() {
@@ -212,6 +201,24 @@ fn body(ui: &mut egui::Ui, rows: &[Row]) -> Option<GuideAction> {
         );
     }
     action
+}
+
+fn ready_label(ui: &mut egui::Ui, names: &[&str]) {
+    let text = (crate::i18n::t().windows.guide_ready)(&names.join(", "));
+    ui.label(RichText::new(icons::with(icons::APPROVE, &text)).color(theme::ok()));
+}
+
+fn open_folder_button(ui: &mut egui::Ui) -> bool {
+    let label = crate::i18n::t().windows.guide_open_folder;
+    ui.button(icons::with(icons::ADD_DIR, label)).clicked()
+}
+
+/// The guide's last step on its own, for a page shown in its place: which of `ready` can start,
+/// and the button that opens a folder. True when it was clicked.
+pub fn open_folder_step(ui: &mut egui::Ui, ready: &[ProviderId]) -> bool {
+    let names: Vec<_> = ready.iter().map(|id| setup(*id).name).collect();
+    ready_label(ui, &names);
+    open_folder_button(ui)
 }
 
 fn card(ui: &mut egui::Ui, row: &Row) -> Option<GuideAction> {

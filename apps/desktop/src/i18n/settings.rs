@@ -536,7 +536,7 @@ pub const EN: Strings = Strings {
     language_auto: "Auto (system)",
     language_not_saved: |reason| format!("Language not saved: {reason}"),
     keymap_new_session: "New session in the selected workspace",
-    keymap_new_multi_session: "New multi-session in the selected workspace",
+    keymap_new_multi_session: "New session with your last team in the selected workspace",
     keymap_new_terminal: "New terminal",
     keymap_new_file: "New file",
     keymap_open_file: "Open file",

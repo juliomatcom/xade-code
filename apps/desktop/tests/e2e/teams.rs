@@ -84,14 +84,14 @@ fn a_team_is_composed_started_and_copied() {
     x.ui.get_by_label(xade::i18n::EN.app.dialog_close).click();
     x.settle();
 
-    x.ui.get_by_label(xade::i18n::EN.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.ui.get_all_by_role(egui::accesskit::Role::ComboBox)
         .find(|n| format!("{n:?}").contains("one-off"))
         .expect("the team dropdown")
         .click();
     x.settle();
-    x.ui.get_by_label_contains("Crew   @").click();
+    x.ui.get_by_label_contains("Crew, @").click();
     x.settle();
     x.ui.get_by_label(xade::i18n::EN.windows.mm_start).click();
     let crew_menu = icons::with(icons::MULTI, "Crew");
@@ -191,7 +191,7 @@ fn the_editor_button_keeps_the_new_multi_draft_and_the_team() {
     x.ui.get_by_label(en.app.dialog_close).click();
     x.settle();
 
-    x.ui.get_by_label(en.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.ui.get_by_role_and_label(Role::TextInput, en.windows.mm_title_label)
         .click();
@@ -232,7 +232,7 @@ fn the_editor_button_keeps_the_new_multi_draft_and_the_team() {
     );
     assert!(x.ui.query_by_label(en.agents.teams_rename_field).is_none());
 
-    x.ui.get_by_label(en.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     assert!(
         x.ui.query_by_role_and_label(Role::TextInput, en.windows.mm_title_label)
@@ -270,12 +270,147 @@ fn editor_text<'a>(
         .find(|n| n.value().is_some_and(|v| v.contains(text)))
 }
 
+/// Once a team was used, one click in the top bar starts it again, one click starts a solo
+/// session, and `+` beside a team's tab starts that team.
+#[test]
+fn a_saved_team_and_a_solo_session_each_start_with_one_click() {
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
+    let counts = |x: &Xade| {
+        let app = x.ui.state();
+        let solo = app
+            .sessions
+            .values()
+            .filter(|vm| vm.session.multi_session_id.is_none())
+            .count();
+        (app.multi_sessions.len(), solo)
+    };
+    // No team yet: the button opens the dialog, which saves one.
+    x.ui.get_by_label(en.windows.top_team).click();
+    x.settle();
+    x.pick_starter_template(en.agents.teams_template_blank);
+    x.ui.get_by_role_and_label(Role::TextInput, en.windows.mm_save_as_team)
+        .click();
+    x.settle();
+    x.type_text("Crew");
+    x.ui.get_by_label(en.windows.mm_start).click();
+    x.wait_for("the team on its button", |ui| {
+        ui.query_by_label(en.windows.top_team)
+            .is_some_and(|n| n.value().is_some_and(|v| v.contains("Crew")))
+    });
+    x.wait_until("the first team session", |x| counts(x) == (1, 1));
+
+    x.ui.get_by_label(en.windows.top_team).click();
+    x.wait_until("a second team session", |x| counts(x) == (2, 1));
+    x.settle();
+    // The sidebar's team button has the same name and comes first.
+    x.ui.get_all_by_role_and_label(Role::Button, &(en.windows.tab_team_tip)("Crew"))
+        .last()
+        .unwrap()
+        .click();
+    x.wait_until("a third team session", |x| counts(x) == (3, 1));
+    x.settle();
+    let solo =
+        x.ui.get_all_by_role_and_label(Role::Button, en.windows.top_new_session)
+            .next()
+            .unwrap();
+    solo.click();
+    x.wait_until("a second solo session", |x| counts(x) == (3, 2));
+
+    // After a restart the button still has the team used here, not the first one by name.
+    let other = xade_core::SavedTeam {
+        id: xade_core::TeamId::new(),
+        name: "Able".into(),
+        members: vec![xade_core::SavedTeamMember {
+            provider_id: xade_core::ProviderId::Claude,
+            model_id: "fake-model".into(),
+            effort: xade_core::Effort::Default,
+            name: String::new(),
+            lead: false,
+            role: String::new(),
+        }],
+        style: None,
+        builders_use_worktrees: false,
+        bare_handles: true,
+    };
+    let id = other.id.0.simple().to_string();
+    x.write_data(
+        &format!("teams/able-{}/team.json", &id[..8]),
+        &serde_json::to_string(&other).unwrap(),
+    );
+    let mut x = x.restart([1280.0, 800.0]);
+    x.wait_for("the last team on its button", |ui| {
+        ui.query_by_label(en.windows.top_team)
+            .is_some_and(|n| n.value().is_some_and(|v| v.contains("Crew")))
+    });
+    x.ui.get_by_label(en.windows.top_team_menu).click();
+    x.settle();
+    assert!(x.ui.query_by_label_contains("Able, @").is_some());
+}
+
+/// The solo button's arrow opens the message box's model picker: a pick starts nothing, names the
+/// button and is what the next click starts. A model picked in a message box is followed too.
+#[test]
+fn the_solo_arrow_chooses_the_model_the_next_click_starts() {
+    let en = &xade::i18n::EN;
+    let mut x = Xade::start_with_codex([1280.0, 800.0]);
+    let button = |x: &Xade| {
+        let mut all =
+            x.ui.get_all_by_role_and_label(Role::Button, en.windows.top_new_session);
+        all.next().unwrap().value().unwrap_or_default()
+    };
+    let models = |x: &Xade| {
+        let sessions = x.ui.state().sessions.values();
+        let mut ids: Vec<_> = sessions.map(|vm| vm.session.model_id.clone()).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(button(&x), "Fake model");
+    assert_eq!(models(&x), ["fake-model"]);
+    x.ui.get_by_label(en.windows.top_solo_menu).click();
+    x.settle();
+    x.ui.get_by_role_and_label(Role::Button, "Fake Codex")
+        .click();
+    x.settle();
+    x.ui.get_by_role_and_label(Role::Button, "Codex thinker")
+        .click();
+    x.settle();
+    // The thinking slider is the message box's too.
+    x.ui.get_by_role(Role::Slider).focus();
+    x.settle();
+    x.ui.key_press(egui::Key::ArrowRight);
+    x.settle();
+    x.ui.key_press(egui::Key::Escape);
+    x.settle();
+    assert_eq!(button(&x), "Codex thinker");
+    assert_eq!(models(&x), ["fake-model"], "only chosen");
+    x.ui.get_all_by_role_and_label(Role::Button, en.windows.top_new_session)
+        .next()
+        .unwrap()
+        .click();
+    x.wait_until("a session on the chosen model", |x| {
+        models(x) == ["codex-thinker", "fake-model"]
+    });
+    x.settle();
+
+    x.ui.get_by_role_and_label(Role::ComboBox, "Codex thinker \u{b7} Low")
+        .click();
+    x.settle();
+    x.ui.get_by_role_and_label(Role::Button, "Codex model")
+        .click();
+    x.settle();
+    x.ui.key_press(egui::Key::Escape);
+    x.wait_until("the button follows the message box", |x| {
+        button(x) == "Codex model"
+    });
+}
+
 /// A one-off saved from its header takes `/remember -t` at once; deleting the team leaves the
 /// chat, which opens again as a one-off.
 #[test]
 fn a_running_team_is_saved_and_then_deleted() {
     let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
-    x.ui.get_by_label(xade::i18n::EN.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     // Blank keeps the old one-off behavior: unaddressed messages wake every member.
     x.pick_starter_template(xade::i18n::EN.agents.teams_template_blank);
@@ -390,14 +525,19 @@ fn a_lead_pill_is_sticky_and_inline_target_overrides_once() {
     x.ui.get_by_label(en.app.dialog_close).click();
     x.settle();
 
-    x.ui.get_by_label(en.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.ui.get_all_by_role(Role::ComboBox)
         .find(|n| format!("{n:?}").contains("one-off"))
         .expect("the team dropdown")
         .click();
     x.settle();
-    x.ui.get_by_label_contains("Crew   @").click();
+    // By keyboard: Enter picks the team and closes the list.
+    x.ui.get_by_label_contains("Crew, @").focus();
+    x.settle();
+    x.ui.key_press(egui::Key::Enter);
+    x.settle();
+    assert!(x.ui.query_by_label_contains("Crew, @").is_none());
     x.settle();
     x.ui.get_by_label(en.windows.mm_start).click();
     let crew_menu = icons::with(icons::MULTI, "Crew");
@@ -509,14 +649,14 @@ fn a_lead_role_routes_the_team() {
     x.ui.get_by_label(en.app.dialog_close).click();
     x.settle();
 
-    x.ui.get_by_label(en.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.ui.get_all_by_role(Role::ComboBox)
         .find(|n| format!("{n:?}").contains("one-off"))
         .expect("the team dropdown")
         .click();
     x.settle();
-    x.ui.get_by_label_contains("Crew   @").click();
+    x.ui.get_by_label_contains("Crew, @").click();
     x.settle();
     assert!(
         x.ui.get_all_by_role(Role::ComboBox)
@@ -764,18 +904,18 @@ fn parallel_builders_work_in_worktrees_and_the_lead_lands_their_work() {
     x.ui.get_by_label(en.app.dialog_close).click();
     x.settle();
 
-    x.ui.get_by_label(en.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.ui.get_all_by_role(Role::ComboBox)
         .find(|n| format!("{n:?}").contains("one-off"))
         .expect("the team dropdown")
         .click();
     x.settle();
-    x.ui.get_by_label_contains("Crew WT   @").click();
+    x.ui.get_by_label_contains("Crew WT, @").click();
     x.settle();
     x.ui.get_by_label(en.windows.mm_start).click();
     x.wait_for("the team's window", |ui| {
-        ui.query_all_by_label_contains("Crew WT").next().is_some()
+        ui.query_by_label(en.windows.multi_tab_team).is_some()
     });
 
     // The Builder writes into its worktree: the main folder does not have the file yet.
@@ -849,7 +989,7 @@ fn new_multi_parallel_builders_template_creates_real_worktrees() {
         git(ws, &["add", "-A"]);
         git(ws, &["commit", "-q", "-m", "init"]);
     });
-    x.ui.get_by_label(en.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.wait_for("the New Multi-Session modal", |ui| {
         ui.query_by_label(en.windows.mm_title_new).is_some()

@@ -121,7 +121,7 @@ impl App {
                 } else if self.selectable_providers().is_empty() {
                     self.warn(crate::i18n::t().app.warn_no_provider);
                 } else {
-                    self.open_multi_create();
+                    self.new_team_session();
                 }
             }
             Action::NewTerminal => self.open_terminal(),
@@ -423,6 +423,10 @@ impl App {
                     self.refresh_cards();
                 }
                 if pending == 0 {
+                    if !self.first_import_done {
+                        // A first launch learns here which CLI was used last.
+                        self.load_last_provider(Duration::ZERO);
+                    }
                     self.first_import_done = true;
                     self.offer_guide();
                     for id in std::mem::take(&mut self.reloading) {
@@ -569,6 +573,9 @@ impl App {
                 if s.schedule_status.is_none() {
                     // Before its window opens, so the saved list leaves it out.
                     self.unstored.insert(s.id);
+                    if s.multi_session_id.is_none() {
+                        self.note_model_choice((s.provider_id, s.model_id.clone(), s.effort));
+                    }
                     self.insert_vm(s, Vec::new());
                 }
                 self.refresh_workspaces();
@@ -984,6 +991,7 @@ impl App {
             }
             (_, AppEventKind::MultiCreated { multi, members }) => {
                 self.preparing_worktrees = false;
+                self.note_team_used(multi.workspace_id, multi.team_id);
                 let pairs = members.into_iter().map(|s| (s, Vec::new())).collect();
                 self.insert_multi_vm(multi, pairs, Vec::new());
                 self.refresh_workspaces();
@@ -999,6 +1007,7 @@ impl App {
                 },
             ) => {
                 self.preparing_worktrees = false;
+                self.note_team_used(multi.workspace_id, multi.team_id);
                 self.insert_multi_vm(multi, members, team_messages);
                 self.close_session(source_session_id);
                 self.refresh_workspaces();

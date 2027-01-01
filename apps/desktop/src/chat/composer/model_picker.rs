@@ -2,8 +2,8 @@
 //! the providers, their searchable models and a thinking slider.
 
 use egui::{
-    pos2, vec2, Align, Align2, CornerRadius, Frame, Id, Layout, Margin, Order, Rect, RichText,
-    Role, Sense, Stroke, TextEdit, TextStyle, WidgetInfo,
+    pos2, vec2, CornerRadius, Frame, Id, Margin, Order, Rect, RichText, Role, Sense, Stroke,
+    TextEdit, TextStyle, WidgetInfo,
 };
 use xade_core::{Effort, ModelOption, ProviderId};
 
@@ -12,8 +12,8 @@ use crate::chat::conversation;
 use crate::settings::theme;
 use crate::ui::icons;
 use crate::ui::search_select::{
-    filter_option_indices, paint_trigger, popup_pos, take_list_keys, ListKey, SearchOption,
-    MAX_LIST_H,
+    filter_option_indices, paint_trigger, popup_pos, rule, take_list_keys, ListKey, ListRow,
+    SearchOption, LIST_ROW_H as ROW_H, MAX_LIST_H,
 };
 
 /// Side of the CLI mark inside the button.
@@ -28,8 +28,7 @@ const LEVEL_GAP: f32 = 6.0;
 /// Popup width limits: it fits its longest model between them.
 const MIN_POPUP_W: f32 = 260.0;
 const MAX_POPUP_W: f32 = 340.0;
-/// Height of a model's row, of the search field over them and of the thinking level under them.
-const ROW_H: f32 = 32.0;
+/// Height of the search field over the models and of the thinking level under them.
 const SEARCH_H: f32 = 38.0;
 const LEVEL_H: f32 = 44.0;
 /// Room around the rail, the list and what they hold.
@@ -113,9 +112,19 @@ fn model_tooltip(m: &ModelOption) -> Option<&str> {
 
 impl ModelPicker<'_> {
     pub(crate) fn show(self, ui: &mut egui::Ui) -> Option<Pick> {
+        let trigger = self.trigger(ui, self.is_open(ui));
+        self.show_from(ui, &trigger)
+    }
+
+    pub(crate) fn is_open(&self, ui: &egui::Ui) -> bool {
+        let id = self.id.with("state");
+        ui.data(|d| d.get_temp::<State>(id)).is_some_and(|s| s.open)
+    }
+
+    /// The popup alone, opened and closed by clicks on `trigger`.
+    pub(crate) fn show_from(self, ui: &mut egui::Ui, trigger: &egui::Response) -> Option<Pick> {
         let state_id = self.id.with("state");
         let mut state: State = ui.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
-        let trigger = self.trigger(ui, state.open);
         if trigger.clicked() {
             let current = self.models.iter().position(|m| m.id == self.model_id);
             state = State {
@@ -401,7 +410,7 @@ impl ModelPicker<'_> {
                             }
                             for (pos, &i) in shown.iter().enumerate() {
                                 let (choice, o) = (listed[i].0, options[i]);
-                                let row = Row {
+                                let row = ListRow {
                                     label: o.label,
                                     detail: (rail && searching).then_some(choice.name),
                                     current: choice.provider == self.provider
@@ -420,7 +429,7 @@ impl ModelPicker<'_> {
                         });
                         if manage {
                             rule(ui);
-                            let row = Row {
+                            let row = ListRow {
                                 label: t.composer_manage_local,
                                 detail: None,
                                 current: false,
@@ -555,67 +564,6 @@ impl ModelPicker<'_> {
             .inner
         })
         .inner
-    }
-}
-
-/// A line across the popup, between its parts.
-fn rule(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::ZERO, theme::border());
-}
-
-/// A model in the popup's list.
-struct Row<'a> {
-    label: &'a str,
-    /// Muted text at the right end.
-    detail: Option<&'a str>,
-    /// The model in use: it has a check mark.
-    current: bool,
-    highlighted: bool,
-}
-
-impl Row<'_> {
-    fn show(self, ui: &mut egui::Ui) -> egui::Response {
-        let size = vec2(ui.available_width(), ROW_H);
-        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-        resp.widget_info(|| {
-            let name = match self.detail {
-                Some(detail) => format!("{}, {detail}", self.label),
-                None => self.label.to_string(),
-            };
-            WidgetInfo::selected(Role::Button, true, self.current, name)
-        });
-        if self.highlighted || resp.hovered() || resp.has_focus() {
-            ui.painter()
-                .rect_filled(rect, CornerRadius::ZERO, theme::bg_hover());
-        }
-        let mut inner = rect.shrink2(vec2(10.0, 0.0));
-        let mut at_end = |text: &str, style: TextStyle, color| {
-            let font = style.resolve(ui.style());
-            let painted = ui.painter().text(
-                inner.right_center(),
-                Align2::RIGHT_CENTER,
-                text,
-                font,
-                color,
-            );
-            inner.max.x = painted.left() - 8.0;
-        };
-        if self.current {
-            at_end(icons::APPROVE, TextStyle::Button, theme::accent());
-        }
-        if let Some(detail) = self.detail {
-            at_end(detail, TextStyle::Small, theme::text_muted());
-        }
-        let inner = egui::UiBuilder::new()
-            .max_rect(inner)
-            .layout(Layout::left_to_right(Align::Center));
-        ui.scope_builder(inner, |ui| {
-            let label = RichText::new(self.label).color(theme::text());
-            ui.add(egui::Label::new(label).truncate().selectable(false));
-        });
-        resp
     }
 }
 

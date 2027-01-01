@@ -9,7 +9,8 @@ use crate::ui::{effects, theme_swatch};
 
 const PROJECT_ROW_HEIGHT: f32 = 30.0;
 const SESSION_ROW_HEIGHT: f32 = 42.0;
-const NEW_BUTTON_RESERVE: f32 = 32.0;
+/// Room for the two start buttons of an expanded project.
+const NEW_BUTTONS_RESERVE: f32 = 58.0;
 const COLLAPSE_BUTTON_RESERVE: f32 = 36.0;
 /// A CLI symbol in a session row.
 const CLI_MARK: f32 = 14.0;
@@ -360,7 +361,7 @@ fn project_header(
 
     let right_reserve = if expanded {
         match tab {
-            SidebarTab::Sessions => NEW_BUTTON_RESERVE,
+            SidebarTab::Sessions => NEW_BUTTONS_RESERVE,
             SidebarTab::Files if app.tree.has_expanded() => COLLAPSE_BUTTON_RESERVE,
             SidebarTab::Files => 0.0,
         }
@@ -380,6 +381,7 @@ fn project_header(
 
     let mut control_clicked = false;
     let mut new_session_clicked = false;
+    let mut new_team_clicked = false;
     if expanded {
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -389,6 +391,17 @@ fn project_header(
         child.add_space(6.0);
         match tab {
             SidebarTab::Sessions => {
+                // Right to left: the solo button ends up left of the team one, as in the top bar.
+                child.spacing_mut().item_spacing.x = 2.0;
+                let tip = team_tip(app, Some(id));
+                let name = app.next_team(Some(id)).map_or_else(
+                    || t.top_new_team.to_owned(),
+                    |team| (t.tab_team_tip)(&team.name),
+                );
+                if row_icon_button(&mut child, icons::MULTI, &tip, &name).clicked() {
+                    new_team_clicked = true;
+                    control_clicked = true;
+                }
                 let tip = format!(
                     "{} ({})",
                     t.top_new_session,
@@ -509,6 +522,9 @@ fn project_header(
         app.new_session_in(id);
         return;
     }
+    if new_team_clicked {
+        menu_action = Some(ProjectMenu::NewMulti);
+    }
     if let Some(action) = menu_action {
         match action {
             ProjectMenu::NewSession => {
@@ -518,7 +534,8 @@ fn project_header(
             }
             ProjectMenu::NewMulti => {
                 set_scope(app, Some(id));
-                app.open_multi_create();
+                app.home.sidebar_expanded.insert(id);
+                app.run_action(Action::NewMultiSession);
             }
             ProjectMenu::Tree(action) => app.tree_action(action),
             ProjectMenu::Memory => {

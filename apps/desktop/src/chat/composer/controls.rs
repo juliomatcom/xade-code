@@ -2,7 +2,7 @@
 
 use egui::class::HasClasses as _;
 use egui::RichText;
-use xade_core::{Effort, ModelOption, SessionStatus};
+use xade_core::{Effort, ModelOption, ProviderId, SessionStatus};
 use xade_runtime::ManagerCmd;
 
 use super::meters::session_stats;
@@ -107,6 +107,7 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
             tip: t.model_picker_tip,
         }
         .show(ui);
+        let chosen = matches!(pick, Some(Pick::Model(_) | Pick::Effort(_)));
         match pick {
             Some(Pick::Model(model_id)) => {
                 let supported = effort_choices(&models, &model_id, &fallback);
@@ -128,6 +129,11 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
             }
             Some(Pick::ManageLocal) => crate::agents::local_models::request_open(ui.ctx()),
             None => {}
+        }
+        if chosen && vm.session.multi_session_id.is_none() {
+            let s = &vm.session;
+            let choice: Option<ModelChoice> = Some((s.provider_id, s.model_id.clone(), s.effort));
+            ui.data_mut(|d| d.insert_temp(choice_id(), choice));
         }
         let on = vm.session.auto_mode;
         let (label, fill, fg) = if on {
@@ -181,6 +187,19 @@ pub(super) fn controls(ui: &mut egui::Ui, vm: &mut SessionVm, env: &Env) {
             vm.ttft_reading(now),
         );
     });
+}
+
+/// A CLI with the model and thinking level picked on it.
+pub(crate) type ModelChoice = (ProviderId, String, Effort);
+
+fn choice_id() -> egui::Id {
+    egui::Id::unique("solo_model_choice")
+}
+
+/// The choice a solo session's message box made since the last call: new sessions follow it.
+pub(crate) fn take_model_choice(ctx: &egui::Context) -> Option<ModelChoice> {
+    ctx.data_mut(|d| d.remove_temp::<Option<ModelChoice>>(choice_id()))
+        .flatten()
 }
 
 fn set_effort(vm: &mut SessionVm, env: &Env, effort: Effort) {

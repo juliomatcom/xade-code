@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// `last`, the model and thinking level last chosen on a provider, unless `models`, what it
+/// offers now, no longer has it: then its default.
+pub(crate) fn next_model_of(
+    last: Option<&(String, Effort)>,
+    models: &[ModelOption],
+    default: impl FnOnce() -> String,
+) -> (String, Effort) {
+    let offered = |m: &str| models.is_empty() || models.iter().any(|o| o.id == m);
+    last.filter(|(model, _)| offered(model))
+        .cloned()
+        .unwrap_or_else(|| (default(), Effort::Default))
+}
+
+/// How long a first launch with no session stored waits for the first import to tell which CLI was
+/// used last, before `xade <path>` starts on the first available one.
+pub(super) const FIRST_IMPORT_WAIT: Duration = Duration::from_secs(3);
+
 impl App {
     pub(super) fn load_saved_quota(&self) {
         let (reader, bridge) = (self.reader.clone(), self.bridge.clone());
@@ -43,22 +60,23 @@ impl App {
     }
 
     pub fn model_effort_levels(&self, id: ProviderId, model_id: &str) -> Vec<Effort> {
-        let Some(p) = self.provider(id) else {
-            return vec![Effort::Default];
-        };
-        let mut levels = vec![Effort::Default];
-        if let Some(m) = p.models().into_iter().find(|m| m.id == model_id) {
-            for e in m.effort_levels {
-                if !levels.contains(&e) {
-                    levels.push(e);
-                }
-            }
-        } else {
-            for e in p.effort_levels() {
-                if !levels.contains(&e) {
-                    levels.push(e);
-                }
-            }
+        self.effort_levels_in(id, &self.provider_models(id), model_id)
+    }
+
+    /// `model_effort_levels` with `id`'s `models` already at hand.
+    pub(crate) fn effort_levels_in(
+        &self,
+        id: ProviderId,
+        models: &[ModelOption],
+        model_id: &str,
+    ) -> Vec<Effort> {
+        let own = self
+            .provider(id)
+            .map_or_else(Vec::new, |p| p.effort_levels());
+        let mut levels = composer::effort_choices(models, model_id, &own);
+        // Some providers' own lists leave it out.
+        if !levels.contains(&Effort::Default) {
+            levels.insert(0, Effort::Default);
         }
         levels
     }
@@ -233,7 +251,7 @@ impl App {
         if self.home.pending.is_empty() {
             return true;
         }
-        if let Some(last) = self.home.last_provider {
+        if let Some(last) = self.home.provider_pick.or(self.home.last_provider) {
             if self.available(last) {
                 return true;
             }
@@ -263,10 +281,14 @@ impl App {
         ids
     }
 
-    /// The provider the next new session uses: the user's pick, else the latest Xade Code
-    /// session's, else the first available one. `None` when none is available.
+    /// The provider the next new session uses: the user's pick, else the latest
+    /// session's (an imported one only if Xade Code has none), else the first available one. `None` when none is available.
     pub fn new_provider(&self) -> Option<ProviderId> {
-        let ids = self.selectable_providers();
+        self.new_provider_of(&self.selectable_providers())
+    }
+
+    /// `new_provider` among `ids`, the selectable ones.
+    pub(crate) fn new_provider_of(&self, ids: &[ProviderId]) -> Option<ProviderId> {
         let usable = |p: &ProviderId| ids.contains(p);
         self.home
             .provider_pick
@@ -275,15 +297,72 @@ impl App {
             .or_else(|| ids.first().copied())
     }
 
-    pub(super) fn load_last_provider(&self) {
-        let (reader, bridge) = (self.reader.clone(), self.bridge.clone());
+    /// Reads what new solo sessions start on. With nothing stored, answers after `wait`.
+    pub(super) fn load_last_provider(&self, wait: Duration) {
+        let (writer, reader, bridge) = (
+            self.writer.clone(),
+            self.reader.clone(),
+            self.bridge.clone(),
+        );
         self.rt.spawn(async move {
+            xade_runtime::flush(&writer).await;
+            let picked = reader.solo_pick().await.unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "could not read the solo pick");
+                None
+            });
+            if let Some(picked) = picked {
+                bridge.send(UiMsg::SoloPick(picked));
+            }
             match reader.last_provider().await {
-                Ok(p) => bridge.send(UiMsg::LastProvider(p)),
+                Ok(p) => {
+                    if p.is_none() && picked.is_none() {
+                        tokio::time::sleep(wait).await;
+                    }
+                    bridge.send(UiMsg::LastProvider(p));
+                }
                 Err(e) => {
                     read_failed(&bridge, crate::i18n::t().app.err_read_last_provider, &e);
                     bridge.send(UiMsg::LastProvider(None));
                 }
+            }
+        });
+    }
+
+    pub(super) fn load_last_models(&self) {
+        let (reader, bridge) = (self.reader.clone(), self.bridge.clone());
+        let ids: Vec<_> = self.providers.iter().map(|p| p.id()).collect();
+        self.rt.spawn(async move {
+            let mut found = Vec::new();
+            for id in ids {
+                match reader.last_model_choice(id).await {
+                    Ok(Some((model, effort, _))) => found.push((id, model, effort)),
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!(error = %e, "could not read the last model choice"),
+                }
+            }
+            bridge.send(UiMsg::LastModels(found));
+        });
+    }
+
+    /// Keeps the model and thinking level chosen on a provider for its next solo session.
+    pub(crate) fn note_model_choice(&mut self, choice: crate::chat::composer::ModelChoice) {
+        let (provider, model, effort) = choice;
+        self.home.last_models.insert(provider, (model, effort));
+    }
+
+    /// The model and thinking level the next solo session on `id` starts with: the last chosen,
+    /// unless `models`, what it offers now, no longer has it.
+    pub(crate) fn next_model(&self, id: ProviderId, models: &[ModelOption]) -> (String, Effort) {
+        let last = self.home.last_models.get(&id);
+        next_model_of(last, models, || self.provider_default_model(id))
+    }
+
+    pub(super) fn load_last_teams(&self) {
+        let (reader, bridge) = (self.reader.clone(), self.bridge.clone());
+        self.rt.spawn(async move {
+            match reader.last_teams().await {
+                Ok(teams) => bridge.send(UiMsg::LastTeams(teams)),
+                Err(e) => read_failed(&bridge, crate::i18n::t().app.err_read_last_team, &e),
             }
         });
     }

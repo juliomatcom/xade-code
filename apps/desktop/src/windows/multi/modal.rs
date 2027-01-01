@@ -660,23 +660,26 @@ fn team_picker(app: &App, ui: &mut egui::Ui, current: Option<TeamId>) -> Option<
     egui::ComboBox::from_id_salt("multi_team")
         .selected_text(selected)
         .width(COL_MODEL + COL_PROVIDER)
+        .height(teams::TEAM_LIST_HEIGHT)
         .icon(combo_chevron)
         .truncate()
         .show_ui(ui, |ui| {
-            if ui.selectable_label(current.is_none(), one_off).clicked() {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let row = crate::ui::search_select::ListRow {
+                label: one_off,
+                detail: None,
+                current: current.is_none(),
+                highlighted: current.is_none(),
+            };
+            if row.show(ui).clicked() {
                 choice = Some(None);
+                ui.close();
             }
             for team in &app.saved_teams {
-                let members = teams::team_handle_list(team);
-                let mut label = egui::text::LayoutJob::default();
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                let name = egui::TextFormat::simple(font.clone(), theme::text());
-                label.append(&team.name, 0.0, name);
-                let muted = egui::TextFormat::simple(font, theme::text_muted());
-                label.append(&format!("   {members}"), 0.0, muted);
-                let picked = current == Some(team.id);
-                if ui.selectable_label(picked, label).clicked() {
+                if teams::team_menu_row(ui, team, current == Some(team.id), true) {
                     choice = Some(Some(team.id));
+                    // A click closes it by itself; Enter does not.
+                    ui.close();
                 }
             }
         });
@@ -1001,8 +1004,16 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                             ui.add(
                                 egui::TextEdit::singleline(&mut st.save_as)
                                     .hint_text(tw.mm_save_as_hint)
+                                    .char_limit(xade_core::MAX_TEAM_NAME_LEN)
                                     .desired_width(f32::INFINITY),
-                            );
+                            )
+                            .widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::TextInput,
+                                    true,
+                                    tw.mm_save_as_team,
+                                )
+                            });
                         });
                     }
                     Some(team) if st.edits(team) => {

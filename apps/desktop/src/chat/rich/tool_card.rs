@@ -69,34 +69,26 @@ pub fn summary(name: &str, input_json: &str) -> String {
                         .map(|m| format!("#{m}"))
                 });
             return match detail {
-                Some(d) => format!("{action} {}", clip(&d, SUMMARY_LIMIT)),
+                Some(d) => format!("{action} {}", crate::ui::clip(&d, SUMMARY_LIMIT)),
                 None => action,
             };
         }
     }
     if name == question::TOOL {
         if let Some(first) = question::parse(input_json).and_then(|q| q.into_iter().next()) {
-            return clip(&first.question, SUMMARY_LIMIT);
+            return crate::ui::clip(&first.question, SUMMARY_LIMIT);
         }
     }
     let found = match name {
-        "Bash" => field("command").map(|c| clip(c.lines().next().unwrap_or(""), SUMMARY_LIMIT)),
+        "Bash" => {
+            field("command").map(|c| crate::ui::clip(c.lines().next().unwrap_or(""), SUMMARY_LIMIT))
+        }
         "Read" | "Edit" | "MultiEdit" | "Write" => field("file_path"),
         "NotebookEdit" => field("notebook_path"),
         "edit_file" => field("Path"),
         _ => None,
     };
-    found.unwrap_or_else(|| clip(input_json, SUMMARY_LIMIT))
-}
-
-fn clip(s: &str, max: usize) -> String {
-    let mut it = s.chars();
-    let head: String = it.by_ref().take(max).collect();
-    if it.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
-    }
+    found.unwrap_or_else(|| crate::ui::clip(input_json, SUMMARY_LIMIT))
 }
 
 /// Fence language (a token syntect knows) for a file path; empty when unknown.

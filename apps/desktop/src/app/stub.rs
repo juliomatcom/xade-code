@@ -16,6 +16,18 @@ pub(crate) struct StubProvider {
 }
 
 impl StubProvider {
+    /// Offers these models instead, without thinking levels of their own.
+    pub(crate) fn with_models(mut self, ids: &[&str]) -> Self {
+        let model = |id: &&str| xade_core::ModelOption {
+            id: (*id).into(),
+            label: (*id).into(),
+            description: String::new(),
+            effort_levels: Vec::new(),
+        };
+        self.models = ids.iter().map(model).collect();
+        self
+    }
+
     /// A preflight that takes `delay` and returns `result`.
     pub(crate) fn preflighting(
         mut self,

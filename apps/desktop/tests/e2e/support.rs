@@ -57,6 +57,9 @@ type Prepare<'a> = Box<dyn FnOnce(&Path) + 'a>;
 /// Builds the Local provider over Xade Code's data folder.
 type LocalBuilder = Box<dyn FnOnce(&Path) -> Arc<xade_local::LocalProvider>>;
 
+/// Sessions a CLI already has: their title and messages.
+pub type History = &'static [(&'static str, &'static [(Role, &'static str)])];
+
 impl Xade {
     /// Starts the app on a new workspace with `files` in it, in a window of `size`, over a
     /// mocked model with no history.
@@ -114,36 +117,44 @@ impl Xade {
     }
 
     /// Starts the app as the very first launch: a new, empty data folder (no settings, no saved
-    /// windows, no sessions) and no folder given, over the mocked model. `installed` is whether
-    /// the mocked model's CLI exists on this computer.
-    pub fn start_fresh(size: impl Into<Vec2>, installed: bool) -> Self {
+    /// windows, no Xade sessions), over the mocked Claude and Codex and a Local AI with nothing
+    /// set up. Each CLI is `None` when it is not on this computer, else the sessions it already
+    /// has in the project folder. `open` starts it on that folder, as `xade .` does.
+    pub fn start_first_time(claude: Option<History>, codex: Option<History>, open: bool) -> Self {
         isolate();
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("xade-e2e-{}", uuid::Uuid::new_v4()));
-        let workspace = dir.join("workspace");
+        let workspace = dir.join("my-project");
         std::fs::create_dir_all(&workspace).unwrap();
         let workspace = std::fs::canonicalize(workspace).unwrap();
-        let mut provider = FakeProvider::new(&workspace, &[]);
-        provider.not_installed = !installed;
+        let mut provider = FakeProvider::new(&workspace, claude.unwrap_or_default());
+        provider.not_installed = claude.is_none();
+        let mut other = FakeProvider::codex_with(&workspace, codex.unwrap_or_default());
+        other.not_installed = codex.is_none();
         let spawned_with_computer = provider.spawned_with_computer.clone();
         let spawned_with_model = provider.spawned_with_model.clone();
         let gate = provider.gate.clone();
         let prompts = provider.prompts.clone();
         xade::i18n::assume_system_locale(xade::i18n::Locale::En);
-        let providers: Vec<Arc<dyn AgentProvider>> = vec![Arc::new(provider)];
-        let (rt, launch) =
+        let models = xade_local::LocalModelStore::new(dir.join("data/local_models"));
+        let local = Arc::new(xade_local::LocalProvider::new(Arc::new(models)));
+        let providers: Vec<Arc<dyn AgentProvider>> =
+            vec![Arc::new(provider), Arc::new(other), local.clone()];
+        let (rt, mut launch) =
             xade::backend_with(&dir.join("data"), providers).expect("backend starts");
-        let ui = Harness::builder()
-            .with_size(size)
+        launch.local = Some(local.clone());
+        let builder = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_theme(egui::Theme::Dark)
             .with_max_steps(16)
-            .with_accessibility_check(false)
-            .build_eframe(|cc| launch.into_app(cc, None));
+            .with_accessibility_check(false);
+        let ui = builder.build_eframe(|cc| launch.into_app(cc, open.then_some(workspace)));
         Xade {
             ui,
             dir,
             gate,
             prompts,
-            local: None,
+            local: Some(local),
             spawned_with_computer,
             spawned_with_model,
             rt,
@@ -444,7 +455,7 @@ impl Xade {
 
     /// The workspace is added by a background task; every flow starts once its session window
     /// is up and the top bar has enabled the workspace actions.
-    fn wait_until_open(&mut self) {
+    pub fn wait_until_open(&mut self) {
         self.wait_for("the workspace's session window", |ui| {
             ui.query_by_label(&icons::with(
                 icons::AUTO,
@@ -452,7 +463,7 @@ impl Xade {
             ))
             .is_some()
                 && ui
-                    .query_by_label(xade::i18n::EN.windows.top_multi)
+                    .query_by_label(xade::i18n::EN.windows.top_team)
                     .is_some_and(|n| !n.accesskit_node().is_disabled())
         });
     }
@@ -716,6 +727,24 @@ impl Xade {
         self.ui.get_by_label(label).click();
         self.settle();
         self.type_text(text);
+    }
+
+    /// Opens the new-team dialog from the top bar: the team button does it while no team is saved,
+    /// and the menu beside it afterwards.
+    pub fn open_new_team(&mut self) {
+        let t = &xade::i18n::EN.windows;
+        self.settle();
+        if self.ui.query_by_label(t.top_team_menu).is_some() {
+            self.ui.get_by_label(t.top_team_menu).click();
+            self.settle();
+            let item = icons::with(icons::PLUS, t.top_team_menu_new);
+            self.ui
+                .get_by_role_and_label(egui::accesskit::Role::Button, &item)
+                .click();
+        } else {
+            self.ui.get_by_label(t.top_team).click();
+        }
+        self.settle();
     }
 
     /// Picks a starter template by name in the New Multi-Session dialog.

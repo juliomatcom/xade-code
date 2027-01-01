@@ -278,19 +278,34 @@ pub struct Strings {
     pub top_open_session_tip: fn(&str) -> String,
     /// Primary button starting a session.
     pub top_new_session: &'static str,
-    pub top_session: &'static str,
     /// Why New Session is disabled: no workspace selected.
     pub top_select_workspace: &'static str,
-    /// Tooltip of the new-session button with its shortcut.
-    pub top_new_session_tip: fn(&str) -> String,
+    /// Tooltip of the solo button (CLI and model, shortcut).
+    pub top_solo_tip: fn(&str, &str) -> String,
+    /// Accessible label of the arrow beside the solo button.
+    pub top_solo_menu: &'static str,
     pub top_new_terminal: &'static str,
     pub top_new_terminal_tip: fn(&str) -> String,
     /// Why New Session is disabled: no provider.
     pub top_no_provider: &'static str,
-    /// Button starting a multi-session.
+    /// Badge of a multi-session.
     pub top_multi: &'static str,
-    /// Tooltip of the multi button with its shortcut.
-    pub top_new_multi_tip: fn(&str) -> String,
+    /// Accessible label of the team button; its text is the team's name.
+    pub top_team: &'static str,
+    /// Text of the team button while no team is saved.
+    pub top_new_team: &'static str,
+    /// Tooltip of the team button while no team is saved (shortcut).
+    pub top_new_team_tip: fn(&str) -> String,
+    /// Tooltip of a button starting a session of a saved team (team, shortcut).
+    pub top_team_tip: fn(&str, &str) -> String,
+    /// Tooltip of the tab bar's `+` on a team's tab (team).
+    pub tab_team_tip: fn(&str) -> String,
+    /// Accessible label of the arrow beside the team button.
+    pub top_team_menu: &'static str,
+    /// Team menu: open the new-team dialog.
+    pub top_team_menu_new: &'static str,
+    /// Team menu: open the Teams dialog.
+    pub top_team_menu_manage: &'static str,
     /// Heading of the workspace list.
     pub sidebar_workspaces: &'static str,
     /// Tooltip of the arrow hiding the sidebar.
@@ -1134,14 +1149,21 @@ pub const EN: Strings = Strings {
     top_all_workspaces: "All Workspaces",
     top_open_session_tip: |key| format!("Open session ({key})"),
     top_new_session: "New Session",
-    top_session: "Session",
     top_select_workspace: "Select a workspace in the sidebar first",
-    top_new_session_tip: |key| format!("New session ({key})"),
+    top_solo_tip: |cli, key| format!("New {cli} session ({key})"),
+    top_solo_menu: "Choose a model",
     top_new_terminal: "New Terminal",
     top_new_terminal_tip: |key| format!("New terminal ({key})"),
     top_no_provider: "No provider is available",
     top_multi: "Multi",
-    top_new_multi_tip: |key| format!("New multi-session ({key})"),
+    top_team: "Team session",
+    top_new_team: "New team",
+    top_new_team_tip: |key| format!("Set up a team of models ({key})"),
+    top_team_tip: |team, key| format!("New session with {team} ({key})"),
+    tab_team_tip: |team| format!("New session with {team}"),
+    top_team_menu: "Choose a team",
+    top_team_menu_new: "New team\u{2026}",
+    top_team_menu_manage: "Manage teams",
     sidebar_workspaces: "Directories",
     sidebar_hide: "Hide sidebar",
     sidebar_show: "Show sidebar",
@@ -1171,7 +1193,7 @@ pub const EN: Strings = Strings {
     menu_add_directory: "Add Directory",
     menu_sessions: "Sessions",
     menu_new_session: "New Session",
-    menu_new_multi_session: "New Multi-Session",
+    menu_new_multi_session: "New Team Session",
     menu_new_terminal: "New Terminal",
     menu_open_session: "Open Session",
     menu_search_sessions: "Search Sessions",
@@ -1315,7 +1337,7 @@ pub const EN: Strings = Strings {
     home_empty_search: "No sessions match your search.",
     home_empty_no_directory: "Add a directory to get started.",
     home_empty_no_sessions: "No sessions yet. Select a workspace and start a new session.",
-    home_new_multi_session: "New Multi-Session",
+    home_new_multi_session: "New team session",
     home_running_in: |location| format!("Running in {location} \u{2014} close it there first"),
     home_delete_forever: "Delete forever",
     home_status_closed: "Closed",
@@ -1341,7 +1363,7 @@ pub const EN: Strings = Strings {
     mm_auto_tip: "Auto-approve tool calls for this model",
     mm_one_off: "New (one-off)",
     mm_title_continue: "Continue as Multi-Session",
-    mm_title_new: "New Multi-Session",
+    mm_title_new: "New Team Session",
     mm_subtitle_promote: |ws| format!("Workspace: {ws} \u{2022} Copies this conversation's messages (without tool calls); the original session stays intact."),
     mm_subtitle_new: |ws| format!("Workspace: {ws} \u{2022} Models cannot be added or removed after start."),
     mm_team_label: "Team:",
@@ -1363,7 +1385,7 @@ pub const EN: Strings = Strings {
     mm_save_as_hint: "Name (blank keeps it a one-off)",
     mm_update_team: "Update team",
     mm_update_team_tip: "Save these members to the team; Start alone does not",
-    mm_start: "Start Multi-Session",
+    mm_start: "Start Team",
     mm_preparing_worktrees: "Preparing worktrees…",
     multi_paused: |hops| format!("Broadcast auto-delivery paused after {hops} consecutive hops."),
     multi_resume: "Resume broadcasts",

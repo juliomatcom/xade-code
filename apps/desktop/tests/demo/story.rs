@@ -354,19 +354,21 @@ fn team_and_solo(cam: &mut Camera, shop: &Path, out: &Path) {
     // Pick the team.
     cam.beat("Start a saved team");
     cam.run(10);
-    cam.click("Multi");
+    cam.click("Choose a team");
+    cam.run(10);
+    cam.click_containing("New team");
     cam.run_until_ui("the New Multi-Session modal", |c| {
-        c.ui.query_by_label("New Multi-Session").is_some()
+        c.ui.query_by_label("New Team Session").is_some()
     });
     cam.run(10);
     cam.open_dropdown("New (one-off)");
     cam.click_containing(TEAM_NAME);
     cam.run(30);
     cam.still(&out.join("modal.png"));
-    cam.mime_click("Start Multi-Session");
+    cam.mime_click("Start Team");
     // The team opens as a tab beside the solo session, off camera.
     cam.off_camera(|cam| {
-        cam.click("Start Multi-Session");
+        cam.click("Start Team");
         cam.run_until_ui("the multi-session window", |c| {
             c.ui.query_by_label("Team").is_some()
         });

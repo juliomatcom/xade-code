@@ -8,7 +8,7 @@ A saved team does not keep Auto mode or chats. See [Multi-Session](multi-session
 
 There are three ways:
 
-- **From the New Multi-Session dialog.** Choose **New (one-off)**, type a name in **Save as team**, then click **Start**.
+- **From the New Team Session dialog.** Choose **New (one-off)**, type a name in **Save as team**, then click **Start Team**.
 - **From a running or reopened one-off session.** Click **Save team** in its header, type a name and press Enter.
 - **In the Teams dialog.** Open it from the top-left menu (**Teams…**), click **New**, pick a starter template, name the team and click **Save**. **New** shows five templates: **Lead + Builder**, **Lead + Reviewer + Builder**, **Parallel Builders**, **Brainstorm**, and **Blank**. Picking one fills an editable draft with that template's roles, style and model choices; **Blank** starts with two models and no roles or style, and the named templates start with their name filled in (you can rename it, and two teams may share a name).
 
@@ -16,7 +16,9 @@ Two teams may share a name. Each team has its own id, so the name is only a labe
 
 ## Use a team
 
-Open the New Multi-Session dialog and pick the team in the **Team:** dropdown. Its members fill the rows. You can still change the models, names, roles, thinking levels and style before you start.
+Click the team button in the top bar to start the team you last used in this workspace, or its arrow to pick another one.
+
+To change a team before it starts, choose **New team…** from that arrow and pick the team in the **Team:** dropdown. Its members fill the rows. You can still change the models, names, roles, thinking levels and style before you start.
 
 Or click **Start a session** at the bottom right of the Teams dialog: the selected team starts at once in the selected workspace (its name shows on hover).
 

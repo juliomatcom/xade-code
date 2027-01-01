@@ -5,6 +5,7 @@ import { rich, useT } from "./useT.ts";
 import { Dot } from "./Sidebar.tsx";
 import { CliIcon } from "./Providers.tsx";
 import { WorkingLines } from "./WorkingLines.tsx";
+import { AutoButton } from "./AutoButton.tsx";
 import { working } from "./working.ts";
 import {
   buildTeamFeed,
@@ -211,8 +212,6 @@ export function ChatView(props: {
   send(m: ClientMsg): void;
   /** Sends a file to the desktop and resolves with its `#path` mention; absent on older desktops. */
   attach?: (file: File) => Promise<string>;
-  /** Closes the session on the desktop, its window included; absent on older desktops. */
-  close?: () => void;
   /** Pages back the threads named; absent on desktops that send whole transcripts. */
   loadOlder?: (cursors: OlderCursor[]) => void;
   /** Voice input; absent when the desktop is older than protocol 4 or never said it has voice. */
@@ -273,8 +272,8 @@ export function ChatView(props: {
     anchor.current = null;
   }, [opened.id, activeTab]);
 
-  const statusLabel = t(`st_${status}`);
-  const showAuto = props.protocol >= 8 && status !== "closed" && (!isMulti || activeTab !== "team");
+  // A single chat's rocket is in the title bar.
+  const showAuto = props.protocol >= 8 && status !== "closed" && activeTab !== "team";
 
   const [text, setText] = useState("");
   // The target pill chosen in a multi-session: null is All, per session, in memory only.
@@ -371,50 +370,6 @@ export function ChatView(props: {
   return (
     <ImageLayoutCtx.Provider value={onImageResize}>
       <section className="chat">
-      <header className={`chat-head${showAuto ? " has-auto-pill" : ""}`}>
-        <div className="chat-title">
-          <b>{summary?.title || t("session")}</b>
-          <span className="muted small">{summary?.workspace}</span>
-        </div>
-        <span className="badge status" title={statusLabel}>
-          <Dot status={status} /> <span className="status-text">{statusLabel}</span>
-        </span>
-        {showAuto && (
-          <button
-            type="button"
-            className={`auto-pill${thread.autoMode ? " on" : ""}`}
-            aria-pressed={thread.autoMode}
-            aria-label={t("auto_aria")}
-            title={t("auto_aria")}
-            onClick={() =>
-              send({
-                type: "set_auto_mode",
-                session_id: isMulti ? activeTab : opened.id,
-                on: !thread.autoMode,
-              })
-            }
-          >
-            {t("auto")}
-          </button>
-        )}
-        {props.close && (
-          <button
-            className="icon chat-close"
-            aria-label={t("close_session")}
-            title={t("close_session")}
-            onClick={() => {
-              // Always ask: a tap near the header must not close the session. A running turn stops with it.
-              const running = status === "streaming" || status === "starting";
-              if (!window.confirm(t(running ? "close_running" : "close_confirm"))) return;
-              props.close?.();
-            }}
-          >
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-              <path d="M6 6l12 12M18 6L6 18" />
-            </svg>
-          </button>
-        )}
-      </header>
 
       {isMulti && (
         <nav className="tabs">
@@ -426,6 +381,7 @@ export function ChatView(props: {
               <Dot status={opened.members[id].thread.status} /> @{opened.members[id].handle}
             </button>
           ))}
+          {showAuto && <AutoButton on={thread.autoMode} onToggle={() => send({ type: "set_auto_mode", session_id: activeTab, on: !thread.autoMode })} />}
         </nav>
       )}
 

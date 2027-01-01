@@ -65,6 +65,9 @@ pub struct TabBarState<'a> {
     pub maximized: bool,
     /// The `+` button can start a session.
     pub can_new_session: bool,
+    /// What `+` starts when the active tab is a team, as its tooltip; `None` starts a solo
+    /// session.
+    pub team_tip: Option<String>,
 }
 
 #[derive(Default)]
@@ -73,6 +76,7 @@ pub struct TabBarOut {
     pub close_tab: Option<WindowKind>,
     pub close_window: bool,
     pub new_session: bool,
+    pub new_team: bool,
     pub maximize: bool,
     pub collapse: bool,
     /// Move a tab into a window of its own (`None`: toward the pane's default side).
@@ -230,10 +234,32 @@ pub fn show(ui: &mut egui::Ui, state: &TabBarState) -> TabBarOut {
         out.zones.push(rect);
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             let resp = ui.add_enabled_ui(state.can_new_session, |ui| {
-                controls::window_button(ui, icons::PLUS, t.menu_new_session, "")
+                let tip = state.team_tip.as_deref().unwrap_or(t.menu_new_session);
+                controls::window_button(ui, icons::PLUS, tip, "")
             });
             if resp.inner.clicked() {
-                out.new_session = true;
+                match state.team_tip {
+                    Some(_) => out.new_team = true,
+                    None => out.new_session = true,
+                }
+            }
+            if state.can_new_session {
+                resp.inner.context_menu(|ui| {
+                    if ui
+                        .button(icons::with(icons::NEW_SESSION, t.menu_new_session))
+                        .clicked()
+                    {
+                        out.new_session = true;
+                        ui.close();
+                    }
+                    if ui
+                        .button(icons::with(icons::MULTI, t.menu_new_multi_session))
+                        .clicked()
+                    {
+                        out.new_team = true;
+                        ui.close();
+                    }
+                });
             }
         });
     }

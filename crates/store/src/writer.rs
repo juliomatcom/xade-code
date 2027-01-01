@@ -118,6 +118,12 @@ pub enum WriteOp {
     },
     /// Keeps the last known window per kind.
     UpsertQuota(QuotaWindow),
+    /// What the user picked for the next solo sessions.
+    SaveSoloPick {
+        provider: ProviderId,
+        model_id: String,
+        effort: Effort,
+    },
     /// Idempotent import of a session from a provider's own history, in one transaction:
     /// upserts the workspace by `workspace_root` (`session.workspace_id` is ignored), then
     /// upserts the session by `(provider_id, provider_session_id)` with `session.origin` and
@@ -235,6 +241,7 @@ impl WriteOp {
                 | WriteOp::MarkSent { .. }
                 | WriteOp::ApplyTurnUsage { .. }
                 | WriteOp::UpsertQuota(_)
+                | WriteOp::SaveSoloPick { .. }
                 | WriteOp::InsertTeamMessage(_)
                 | WriteOp::UpdateTeamMessageDelivery { .. }
         )
@@ -855,6 +862,22 @@ fn apply_in_tx(conn: &Connection, op: WriteOp, now: &str) -> rusqlite::Result<()
                     now,
                 ])?;
             }
+        }
+        WriteOp::SaveSoloPick {
+            provider,
+            model_id,
+            effort,
+        } => {
+            tx.execute(
+                "INSERT OR REPLACE INTO solo_picks (provider_id, model_id, effort, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    schema::provider_str(provider),
+                    model_id,
+                    schema::effort_str(effort),
+                    now
+                ],
+            )?;
         }
         WriteOp::UpsertQuota(q) => {
             tx.execute(

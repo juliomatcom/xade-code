@@ -571,6 +571,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut toggle_max = None;
     let mut activations = Vec::new();
     let mut new_session = None;
+    let mut new_team = None;
     let mut geoms = Vec::new();
     let mut new_drag = None;
     let mut moves = Vec::new();
@@ -632,6 +633,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             pane.window_rect,
         );
         let tab_infos = tab_infos(app, &tabs);
+        // `+` starts what the active tab is: its own saved team, else the workspace's.
+        let tab_team = match kind {
+            WindowKind::MultiSession(id) => Some(
+                app.multi_sessions
+                    .get(&id)
+                    .and_then(|vm| vm.saved_team.as_ref())
+                    .map(|t| t.id),
+            ),
+            _ => None,
+        };
         let pane_edit = match kind {
             WindowKind::Session(id) => app
                 .sessions
@@ -833,6 +844,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             collapsed,
             maximized: is_maximized,
             can_new_session,
+            team_tip: tab_team.map(|team| match team {
+                Some(id) => crate::windows::home::named_team_tip(app, id),
+                None => crate::windows::home::team_tip(app, app.home.scope),
+            }),
         };
         let mut out = session::ViewOut::default();
         let mut bar_out = tab_bar::TabBarOut::default();
@@ -1062,6 +1077,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if bar_out.new_session {
             new_session = Some(pane_id);
         }
+        if bar_out.new_team {
+            new_team = Some((pane_id, tab_team.flatten()));
+        }
         if let (true, WindowKind::Session(id)) = (out.reload, kind) {
             reloads.push(id);
         }
@@ -1234,6 +1252,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(pane) = new_session {
         app.layout.focus_pane(pane);
         app.run_action(crate::settings::keymap::Action::NewSession);
+    }
+    if let Some((pane, team)) = new_team {
+        app.layout.focus_pane(pane);
+        match team {
+            Some(id) => app.start_saved_team(id),
+            None => app.run_action(crate::settings::keymap::Action::NewMultiSession),
+        }
     }
     if let Some(team) = edit_team {
         app.open_teams(Some(team), Tab::Members);

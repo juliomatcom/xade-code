@@ -13,7 +13,9 @@ mod typing_tests;
 pub(crate) mod voice;
 
 use controls::{attach_button, controls};
-pub(crate) use controls::{checks_switch, effort_choices, effort_label, reconcile_effort};
+pub(crate) use controls::{
+    checks_switch, effort_choices, effort_label, reconcile_effort, take_model_choice, ModelChoice,
+};
 pub use mention_popup::{append_mentions, insert_mentions};
 pub(crate) use mention_popup::{
     show_for as mention_popup_show_for, start_for as mention_popup_start_for,

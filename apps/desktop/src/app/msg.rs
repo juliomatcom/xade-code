@@ -55,6 +55,12 @@ pub enum UiMsg {
     },
     /// Provider of the latest Xade Code session, the default for a new one.
     LastProvider(Option<ProviderId>),
+    /// The provider picked for solo sessions in an earlier run.
+    SoloPick(ProviderId),
+    /// The model and thinking level of each provider's latest solo session.
+    LastModels(Vec<crate::chat::composer::ModelChoice>),
+    /// The team last used in each workspace, latest first.
+    LastTeams(Vec<(WorkspaceId, xade_core::TeamId)>),
     /// The fork prompts, read off the UI thread; `warning` says why a bundled one is used.
     ForkPrompt {
         session: SessionId,

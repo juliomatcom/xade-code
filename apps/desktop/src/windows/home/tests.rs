@@ -318,7 +318,7 @@ fn quota_chips_show_the_session_percentage_and_skip_providers_without_groups() {
 }
 
 #[test]
-fn session_controls_group_open_new_and_provider_on_the_left() {
+fn session_controls_group_solo_and_team_on_the_left() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
@@ -359,14 +359,20 @@ fn session_controls_group_open_new_and_provider_on_the_left() {
             .map(|(_, r)| *r)
             .unwrap_or_else(|| panic!("missing {needle:?} in {texts:?}"))
     };
-    let provider = find("Claude");
-    let new = find(icons::NEW_SESSION);
+    let provider = find("opus");
     let multi = find(icons::MULTI);
+    let pencils = texts
+        .iter()
+        .filter(|(t, _)| t.contains(icons::NEW_SESSION))
+        .count();
+    assert_eq!(
+        pencils, 2,
+        "both buttons say they start something: {texts:?}"
+    );
     let terminal = find(icons::TERMINAL);
     let search = find(icons::SEARCH);
     let home = find(crate::i18n::EN.windows.top_home);
-    assert!(provider.right() < new.left(), "{provider:?} vs {new:?}");
-    assert!(new.right() < multi.left(), "{new:?} vs {multi:?}");
+    assert!(provider.right() < multi.left(), "{provider:?} vs {multi:?}");
     assert!(multi.right() < terminal.left(), "{multi:?} vs {terminal:?}");
     assert!(
         terminal.right() < search.left(),
@@ -374,11 +380,9 @@ fn session_controls_group_open_new_and_provider_on_the_left() {
     );
     assert!(search.right() < home.left(), "{search:?} vs {home:?}");
     assert!(
-        frames
+        frames.iter().any(|f| [provider, multi, terminal, search]
             .iter()
-            .any(|f| [provider, new, multi, terminal, search]
-                .iter()
-                .all(|r| f.contains_rect(*r))),
+            .all(|r| f.contains_rect(*r))),
         "no single container encloses the session buttons: {frames:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -840,31 +844,173 @@ fn home_app(rt: &tokio::runtime::Runtime, two: bool) -> (App, egui::Context, std
 }
 
 #[test]
-fn the_provider_picker_shows_only_with_two_available_providers() {
+fn the_solo_button_names_the_model_it_starts() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let bar = |app: &mut App, ctx: &egui::Context| {
+        painted(app, ctx, |app, ui| {
+            solo_button(app, ui, 24.0, 400.0);
+        })
+        .join(" ")
+    };
+    let (mut app, ctx, dir) = home_app(&rt, false);
+    let long = "m".repeat(40);
+    let stub = StubProvider::antigravity().with_models(&["first", "picked", &long]);
+    app.providers.push(std::sync::Arc::new(stub));
+    let agy = ProviderId::Antigravity;
+    let default = xade_core::Effort::Default;
+    app.pick_solo((agy, "picked".into(), default));
+    let text = bar(&mut app, &ctx);
+    assert!(
+        text.contains("picked") && text.contains(icons::EXPANDED),
+        "{text}"
+    );
+    // What was stored never replaces a choice made since.
+    app.on_msg(crate::app::UiMsg::LastModels(vec![(
+        agy,
+        "first".into(),
+        default,
+    )]));
+    assert!(bar(&mut app, &ctx).contains("picked"));
+    // A long name is cut to its most characters.
+    app.pick_solo((agy, long, default));
+    let text = bar(&mut app, &ctx);
+    assert!(
+        text.contains(&format!("{}\u{2026}", "m".repeat(24))),
+        "{text}"
+    );
+    // A model the CLI no longer offers gives way to its default.
+    app.pick_solo((agy, "retired".into(), default));
+    let text = bar(&mut app, &ctx);
+    assert!(
+        text.contains("first") && !text.contains("retired"),
+        "{text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_disabled_menu_row_says_so_and_ignores_clicks() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let mut h = egui_kittest::Harness::new_ui_state(
+        |ui, clicked: &mut bool| {
+            let team = saved_team("Crew", ProviderId::Claude);
+            *clicked |= crate::agents::teams::team_menu_row(ui, &team, false, false);
+        },
+        false,
+    );
+    h.run();
+    let row = h.get_by_role(egui::Role::Button);
+    assert!(row.accesskit_node().is_disabled());
+    row.click();
+    h.run();
+    assert!(!h.state());
+}
+
+fn saved_team(name: &str, provider_id: ProviderId) -> xade_core::SavedTeam {
+    xade_core::SavedTeam {
+        id: xade_core::TeamId::new(),
+        name: name.into(),
+        members: vec![xade_core::SavedTeamMember {
+            provider_id,
+            model_id: String::new(),
+            effort: xade_core::Effort::Default,
+            name: String::new(),
+            lead: false,
+            role: String::new(),
+        }],
+        style: None,
+        builders_use_worktrees: false,
+        bare_handles: true,
+    }
+}
+
+#[test]
+fn the_team_button_offers_the_team_last_used_in_the_workspace() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     let (mut app, ctx, dir) = home_app(&rt, false);
-    let has_picker = |app: &mut App, ctx: &egui::Context| {
-        painted(app, ctx, top_bar)
-            .iter()
-            .any(|t| t.contains("Claude") || t.contains("Antigravity"))
-    };
-    // Claude only: no picker, as before.
-    assert!(!has_picker(&mut app, &ctx));
-    let (mut app, ctx, dir2) = home_app(&rt, true);
-    assert!(has_picker(&mut app, &ctx));
-    app.home.provider_pick = Some(xade_core::ProviderId::Antigravity);
-    let texts = painted(&mut app, &ctx, top_bar);
-    assert!(texts.iter().any(|t| t.contains("Antigravity")), "{texts:?}");
-    // Antigravity not installed: back to a single provider, no picker.
-    app.home.preflight.insert(
-        xade_core::ProviderId::Antigravity,
-        Err(xade_core::ProviderError::NotInstalled),
+    let (here, there) = (WorkspaceId::new(), WorkspaceId::new());
+    let name = |app: &App, ws| app.next_team(Some(ws)).map(|t| t.name.clone());
+    let text = |app: &mut App| painted(app, &ctx, top_bar).join(" ");
+    assert_eq!(name(&app, here), None);
+    assert!(text(&mut app).contains("New team"));
+
+    let mut empty = saved_team("Empty", ProviderId::Claude);
+    empty.members.clear();
+    let (a, b) = (
+        saved_team("Alpha", ProviderId::Claude),
+        saved_team("Beta", ProviderId::Claude),
     );
-    assert!(!has_picker(&mut app, &ctx));
+    app.saved_teams = vec![empty, a.clone(), b.clone()];
+    assert_eq!(name(&app, here).as_deref(), Some("Alpha"), "first usable");
+    app.note_team_used(there, Some(b.id));
+    assert_eq!(name(&app, here).as_deref(), Some("Beta"), "used elsewhere");
+    app.note_team_used(here, Some(a.id));
+    app.note_team_used(there, Some(b.id));
+    assert_eq!(name(&app, here).as_deref(), Some("Alpha"), "used here");
+    // A one-off changes nothing.
+    app.note_team_used(here, None);
+    app.home.scope = Some(here);
+    assert!(text(&mut app).contains("Alpha"));
+    // A deleted team gives way to the next one.
+    app.saved_teams.retain(|t| t.id != a.id);
+    assert_eq!(name(&app, here).as_deref(), Some("Beta"));
     let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+#[test]
+fn a_team_starts_at_once_unless_a_member_cannot_run() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (mut app, _ctx, dir) = home_app(&rt, false);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.cmd_tx = tx;
+    let ws = WorkspaceId::new();
+    app.home.workspaces = vec![Workspace {
+        id: ws,
+        root_path: dir.clone(),
+        display_name: "repo".into(),
+        last_opened_at: OffsetDateTime::now_utc(),
+        is_open: true,
+    }];
+    app.home.scope = Some(ws);
+    let mut ready = saved_team("Ready", ProviderId::Claude);
+    ready.members[0].model_id = app
+        .provider_models(ProviderId::Claude)
+        .first()
+        .map(|m| m.id.clone())
+        .unwrap_or_default();
+    let broken = saved_team("Broken", ProviderId::Codex);
+    app.saved_teams = vec![broken.clone(), ready.clone()];
+    let mut created = || {
+        std::iter::from_fn(|| rx.try_recv().ok()).find_map(|cmd| match cmd {
+            xade_runtime::ManagerCmd::CreateMulti { team_id, .. } => team_id,
+            _ => None,
+        })
+    };
+
+    app.start_saved_team(ready.id);
+    assert_eq!(created(), Some(ready.id));
+    assert!(app.multi_create.is_none());
+
+    app.start_saved_team(broken.id);
+    assert_eq!(created(), None, "a broken team must not start");
+    let draft = app.multi_create.take().expect("the dialog to fix it");
+    assert_eq!(draft.team, Some(broken.id));
+
+    // The shortcut starts the remembered team, and opens the dialog with none saved.
+    app.note_team_used(ws, Some(ready.id));
+    app.run_action(Action::NewMultiSession);
+    assert_eq!(created(), Some(ready.id));
+    app.saved_teams.clear();
+    app.run_action(Action::NewMultiSession);
+    assert_eq!(created(), None);
+    assert!(app.multi_create.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

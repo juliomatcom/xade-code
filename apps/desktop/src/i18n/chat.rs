@@ -612,7 +612,7 @@ pub const EN: Strings = Strings {
         format!("{name} picks up where it left off and gets {missed} (~{tokens} tokens)")
     },
     picker_multi_badge: "Multi",
-    picker_new_multi: "New Multi-Session",
+    picker_new_multi: "New team session",
     picker_new_session: "New session",
     picker_none: "No sessions found.",
     picker_open_badge: "open",

@@ -14,7 +14,7 @@ fn create_multi_session_send_targeted_broadcast_and_persist_card() {
 
     // Open the "New Multi-Session" modal from the top bar and launch a Blank 2-model team,
     // so a broadcast without a target reaches the other member like the old one-off did.
-    x.ui.get_by_label(xade::i18n::EN.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.wait_for("the New Multi-Session modal", |ui| {
         ui.query_by_label(xade::i18n::EN.windows.mm_title_new)
@@ -145,7 +145,7 @@ fn create_multi_session_send_targeted_broadcast_and_persist_card() {
 #[test]
 fn a_directed_broadcast_reaches_only_its_target() {
     let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
-    x.ui.get_by_label(xade::i18n::EN.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.wait_for("the New Multi-Session modal", |ui| {
         ui.query_by_label(xade::i18n::EN.windows.mm_title_new)
@@ -210,7 +210,7 @@ fn a_turn_broadcast_digest_reaches_the_teammate_only_after_the_turn_ends() {
         x.git(&["init", "-q"]) && x.git(&["add", "-A"]) && x.git(&["commit", "-qm", "init"]),
         "git is needed for this flow"
     );
-    x.ui.get_by_label(en.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.pick_starter_template(en.agents.teams_template_blank);
     x.ui.get_by_label(en.windows.mm_start).click();
@@ -254,7 +254,7 @@ fn a_turn_broadcast_digest_reaches_the_teammate_only_after_the_turn_ends() {
 fn new_multi_dialog_fits_six_members_at_1280x760() {
     let en = &xade::i18n::EN;
     let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 760.0]);
-    x.ui.get_by_label(en.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.wait_for("the New Multi-Session modal", |ui| {
         ui.query_by_label(en.windows.mm_title_new).is_some()
@@ -266,7 +266,9 @@ fn new_multi_dialog_fits_six_members_at_1280x760() {
         card.top() >= 0.0 && card.bottom() <= 760.0,
         "the default dialog does not fit in 760 px: {card:?}"
     );
-    let save_as = x.ui.get_by_label(en.windows.mm_save_as_team).rect();
+    let save_as =
+        x.ui.get_by_role_and_label(egui::accesskit::Role::TextInput, en.windows.mm_save_as_team)
+            .rect();
     assert!(
         save_as.top() >= 0.0 && save_as.bottom() <= 760.0,
         "Save as team is cut off in the default dialog: {save_as:?}"
@@ -326,7 +328,7 @@ fn new_multi_dialog_fits_six_members_at_1280x760() {
 fn blank_instructions_stay_visible_after_picking_a_template() {
     let en = &xade::i18n::EN;
     let mut x = Xade::start(&[("README.md", "hi")], [1280.0, 800.0]);
-    x.ui.get_by_label(en.windows.top_multi).click();
+    x.open_new_team();
     x.settle();
     x.wait_for("the New Multi-Session modal", |ui| {
         ui.query_by_label(en.windows.mm_title_new).is_some()

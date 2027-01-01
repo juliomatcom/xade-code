@@ -325,6 +325,8 @@ pub struct Strings {
     pub err_read_workspaces: &'static str,
     /// What could not be read: the last provider.
     pub err_read_last_provider: &'static str,
+    /// What could not be read: the teams last used.
+    pub err_read_last_team: &'static str,
     /// Title: a folder could not be added.
     pub err_add_folder: &'static str,
     /// Title: a workspace could not be closed.
@@ -452,7 +454,7 @@ pub const EN: Strings = Strings {
     close_busy_one: "1 session is still running. Closing it stops its current turn.",
     close_busy_many: |n| format!("{n} sessions are still running. Closing them stops their current turns."),
     close_busy_button: "Close",
-    delete_untitled_multi: "New Multi-Session",
+    delete_untitled_multi: "New team session",
     delete_untitled_session: "New session",
     delete_history_claude: "Claude Code transcript",
     delete_history_antigravity: "Antigravity history",
@@ -597,6 +599,7 @@ pub const EN: Strings = Strings {
     err_read_sessions: "sessions",
     err_read_workspaces: "workspaces",
     err_read_last_provider: "last provider",
+    err_read_last_team: "teams last used",
     err_add_folder: "Could not add the folder",
     err_close_workspace: "Could not close the workspace",
     warn_select_workspace: "Select a workspace in the sidebar first.",

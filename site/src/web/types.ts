@@ -4,11 +4,27 @@ export type SessionKind = "single" | "multi";
 export type RemoteStatus = "closed" | "starting" | "idle" | "streaming" | "needs_approval" | "error";
 export type RemoteRole = "user" | "assistant" | "tool_call" | "tool_result" | "system";
 
+/// A CLI that is ready. `efforts`, `next_model` and `next_effort`: older desktops leave them out.
+export interface LaunchProvider {
+  id: string;
+  name: string;
+  /// `efforts`: its thinking levels, `default` first; absent when there is no choice.
+  models?: { id: string; label: string; efforts?: Effort[] }[];
+  /// What its next solo session starts with.
+  next_model?: string;
+  next_effort?: Effort;
+}
+
+export type Effort = "default" | "low" | "medium" | "high" | "xhigh" | "max";
+
 /// What the phone can start a new session with (protocol 3).
 export interface Launchers {
-  workspaces: { id: string; name: string }[];
-  providers: { id: string; name: string; models?: { id: string; label: string }[] }[];
+  /// `next_team`: the saved team to offer first there. Older desktops leave it out.
+  workspaces: { id: string; name: string; next_team?: string }[];
+  providers: LaunchProvider[];
   teams: { id: string; name: string; handles: string[]; providers: string[] }[];
+  /// The CLI to offer first. Older desktops leave it out.
+  next_provider?: string;
 }
 
 export interface RemoteMemberSummary {
@@ -212,7 +228,7 @@ export type ClientMsg =
   | { type: "transcribe"; job_id: string; index: number; total: number; data: string }
   | { type: "cancel_transcribe"; job_id: string }
   | { type: "load_image"; image_id: string; full: boolean }
-  | { type: "new_session"; request_id: string; workspace_id: string; provider: string; model?: string }
+  | { type: "new_session"; request_id: string; workspace_id: string; provider: string; model?: string; effort?: Effort }
   | { type: "new_multi"; request_id: string; workspace_id: string; team_id: string }
   | { type: "close"; id: string; kind: SessionKind }
   | { type: "load_older"; id: string; kind: SessionKind; cursors: OlderCursor[] }
