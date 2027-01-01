@@ -815,18 +815,28 @@ fn parallel_builders_work_in_worktrees_and_the_lead_lands_their_work() {
                 .next()
                 .is_some()
     });
-    if let Some(expand) =
-        x.ui.get_all_by_label(en.chat.result_show_checks_files)
-            .last()
-            .or_else(|| x.ui.get_all_by_label(en.chat.result_show_files).last())
+    // The card can relabel or collapse as checks and files arrive, so expand it until the file shows.
+    let start = std::time::Instant::now();
+    while x
+        .ui
+        .query_all_by_label_contains(WORKTREE_WRITE_FILE)
+        .next()
+        .is_none()
     {
-        expand.click();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "timed out waiting for the landed file on the Lead's card"
+        );
+        if let Some(expand) =
+            x.ui.query_all_by_label(en.chat.result_show_checks_files)
+                .last()
+                .or_else(|| x.ui.query_all_by_label(en.chat.result_show_files).last())
+        {
+            expand.click();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        x.ui.run_ok();
     }
-    x.wait_for("the landed file on the Lead's card", |ui| {
-        ui.query_all_by_label_contains(WORKTREE_WRITE_FILE)
-            .next()
-            .is_some()
-    });
 }
 
 /// Starting a one-off chat from the **Parallel Builders** starter template in New Multi-Session
