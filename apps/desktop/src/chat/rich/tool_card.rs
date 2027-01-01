@@ -32,6 +32,20 @@ pub fn display_name(name: &str) -> &str {
     }
 }
 
+fn display_name_with_engine<'a>(
+    name: &'a str,
+    result: Option<&Message>,
+) -> std::borrow::Cow<'a, str> {
+    let base = display_name(name);
+    let engine = result
+        .and_then(|r| r.tool_payload_json.as_deref())
+        .and_then(xade_core::shell_run_engine);
+    match engine {
+        Some(engine) => std::borrow::Cow::Owned(format!("{base} ({})", engine.as_str())),
+        None => std::borrow::Cow::Borrowed(base),
+    }
+}
+
 /// One-line description of a tool call.
 pub fn summary(name: &str, input_json: &str) -> String {
     let input: Option<Value> = serde_json::from_str(input_json).ok();
@@ -269,7 +283,7 @@ pub fn show(
             ui.set_width(ui.available_width());
             let head = |ui: &mut egui::Ui| {
                 status_icon(ui, status);
-                ui.label(RichText::new(display_name(name)).strong());
+                ui.label(RichText::new(display_name_with_engine(name, result).as_ref()).strong());
                 let text = cached_summary(ui, name, input);
                 ui.add(egui::Label::new(RichText::new(text).color(theme::text_muted())).truncate());
             };
@@ -393,9 +407,10 @@ fn describe(c: &GroupCall) -> String {
 }
 
 fn group_info(calls: &[GroupCall]) -> GroupInfo {
-    let mut counts: Vec<(&str, usize)> = Vec::new();
+    let mut counts: Vec<(std::borrow::Cow<'_, str>, usize)> = Vec::new();
     for c in calls {
-        let name = display_name(c.call.tool_name.as_deref().unwrap_or("tool"));
+        let name =
+            display_name_with_engine(c.call.tool_name.as_deref().unwrap_or("tool"), c.result);
         match counts.iter_mut().find(|(n, _)| *n == name) {
             Some((_, k)) => *k += 1,
             None => counts.push((name, 1)),
@@ -606,6 +621,40 @@ mod tests {
     fn fence_outgrows_backticks_in_the_text() {
         assert_eq!(fenced("sh", "ls"), "```sh\nls\n```");
         assert!(fenced("", "a ```` b").starts_with("`````\n"));
+    }
+
+    #[test]
+    fn group_shows_shell_engine_suffix_when_recorded() {
+        let bash_a = call("Bash", r#"{"command":"ls"}"#);
+        let bash_b = call("Bash", r#"{"command":"for x in 1; do echo $x; done"}"#);
+        let mut res_brush = call("Bash", r#"{"xadeShellRun":{"engine":"brush"}}"#);
+        res_brush.role = xade_core::Role::ToolResult;
+        let mut res_host = call("Bash", r#"{"xadeShellRun":{"engine":"host"}}"#);
+        res_host.role = xade_core::Role::ToolResult;
+
+        assert_eq!(
+            display_name_with_engine("Bash", Some(&res_brush)),
+            "Bash (brush)"
+        );
+        assert_eq!(
+            display_name_with_engine("Bash", Some(&res_host)),
+            "Bash (host)"
+        );
+        assert_eq!(display_name_with_engine("Bash", None), "Bash");
+
+        let info = group_info(&[
+            GroupCall {
+                call: &bash_a,
+                result: Some(&res_brush),
+                status: CardStatus::Ok,
+            },
+            GroupCall {
+                call: &bash_b,
+                result: Some(&res_host),
+                status: CardStatus::Ok,
+            },
+        ]);
+        assert_eq!(info.names, "Bash (brush) \u{b7} Bash (host)");
     }
 
     #[test]

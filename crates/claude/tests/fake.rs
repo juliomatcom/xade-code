@@ -31,6 +31,7 @@ async fn auto_mode_leaves_a_question_to_the_user_and_the_answer_goes_back_as_the
     let sandbox = tempfile::tempdir().unwrap();
     let dir = sandbox.path();
     let cfg = SpawnConfig {
+        shell_wiring: None,
         cwd: dir.to_path_buf(),
         model_id: "haiku".into(),
         effort: Effort::Default,
@@ -100,6 +101,7 @@ async fn an_unwritable_instruction_root_starts_without_the_flag_and_reports_not_
     let blocked = sandbox.path().join("instructions-root");
     std::fs::write(&blocked, "a file where the root folder belongs").unwrap();
     let cfg = SpawnConfig {
+        shell_wiring: None,
         cwd: sandbox.path().to_path_buf(),
         model_id: "haiku".into(),
         effort: Effort::Default,

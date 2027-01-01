@@ -361,6 +361,9 @@ pub struct SpawnConfig {
     pub tools: Option<McpSpec>,
     /// Always-on top instructions delivered through the provider's own instruction channel.
     pub instructions: Option<String>,
+    /// Shell-proxy environment wiring for this spawn; `None` for unwired sessions.
+    #[serde(skip)]
+    pub shell_wiring: Option<crate::shell::ShellWiring>,
 }
 
 #[cfg(test)]

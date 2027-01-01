@@ -7,6 +7,147 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+/// Whether `path` is an executable file (Unix mode bits; regular file elsewhere).
+pub fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::metadata(path)
+            .map(|meta| meta.is_file())
+            .unwrap_or(false)
+    }
+}
+
+/// Signal that terminated a process status, if any.
+pub fn signal_of_status(status: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
+/// Exit code bash reports for a process status: 128 + signal when killed by a signal.
+pub fn shell_exit_code(status: &std::process::ExitStatus) -> i32 {
+    status
+        .code()
+        .or_else(|| signal_of_status(status).map(|signal| 128 + signal))
+        .unwrap_or(1)
+}
+
+/// Unix helper for forwarding termination signals to a host shell child's process group.
+#[cfg(unix)]
+pub mod shell_signal {
+    use std::io;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    static PENDING: AtomicI32 = AtomicI32::new(0);
+    static CHILD_PID: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn handle_signal(signal: libc::c_int) {
+        PENDING.store(signal, Ordering::SeqCst);
+        forward_pending();
+    }
+
+    fn forward_pending() {
+        let pid = CHILD_PID.load(Ordering::SeqCst);
+        if pid <= 0 {
+            return;
+        }
+        let pending = PENDING.swap(0, Ordering::SeqCst);
+        if pending != 0 {
+            // SAFETY: async-signal-safe signal to the registered child process.
+            unsafe {
+                libc::kill(pid, pending);
+            }
+        }
+    }
+
+    /// Restores the signal dispositions installed by [`install`].
+    pub struct SignalGuard {
+        old: Vec<(libc::c_int, libc::sighandler_t)>,
+    }
+
+    impl Drop for SignalGuard {
+        fn drop(&mut self) {
+            for &(signal, handler) in &self.old {
+                // SAFETY: restoring the inherited disposition.
+                unsafe {
+                    libc::signal(signal, handler);
+                }
+            }
+        }
+    }
+
+    /// Installs forward-on-signal handlers for SIGTERM/SIGINT/SIGHUP. Signals inherited as
+    /// `SIG_IGN` stay ignored and are never forwarded.
+    pub fn install() -> io::Result<SignalGuard> {
+        PENDING.store(0, Ordering::SeqCst);
+        let mut old = Vec::with_capacity(3);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            // SAFETY: query/set plain signal dispositions.
+            let previous = unsafe { libc::signal(signal, libc::SIG_IGN) };
+            if previous == libc::SIG_ERR {
+                for &(restore_signal, handler) in &old {
+                    // SAFETY: restore dispositions installed above.
+                    unsafe {
+                        libc::signal(restore_signal, handler);
+                    }
+                }
+                return Err(io::Error::last_os_error());
+            }
+            if previous == libc::SIG_IGN {
+                continue;
+            }
+            // SAFETY: the handler only stores atomics and calls async-signal-safe kill.
+            let installed = unsafe { libc::signal(signal, handle_signal as *const () as usize) };
+            if installed == libc::SIG_ERR {
+                for &(restore_signal, handler) in &old {
+                    // SAFETY: restore dispositions installed above.
+                    unsafe {
+                        libc::signal(restore_signal, handler);
+                    }
+                }
+                return Err(io::Error::last_os_error());
+            }
+            old.push((signal, previous));
+        }
+        Ok(SignalGuard { old })
+    }
+
+    /// Registers the child PID and forwards any signal that arrived while starting.
+    pub fn register_child_pid(pid: i32) {
+        CHILD_PID.store(pid, Ordering::SeqCst);
+        forward_pending();
+    }
+
+    /// Stops forwarding to the child after it has been reaped.
+    pub fn clear_child_pid() {
+        CHILD_PID.store(0, Ordering::SeqCst);
+    }
+
+    /// Dies by `signal` with its default disposition, matching how a shell dies by a signal.
+    pub fn die_by_signal(signal: i32) -> ! {
+        // SAFETY: restores default disposition and signals this process; kills it with `signal`.
+        unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            libc::kill(libc::getpid(), signal);
+        }
+        std::process::exit(128 + signal);
+    }
+}
+
 /// Creates the per-user folder `<temp dir>/<name>-<uid>` (0700) on unix, `<temp dir>/<name>`
 /// elsewhere. `None` when it cannot be made private: it is a link or belongs to someone else.
 pub fn private_temp_dir(name: &str) -> Option<PathBuf> {

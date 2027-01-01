@@ -30,14 +30,16 @@ use crate::handoff;
 use crate::instructions::{self, Fixed, Top};
 use crate::memory::{Memory, MemorySource, Place, TeamRef};
 use crate::multi::{
-    is_landing, land_busy_text, land_conflict_text, land_error_text, land_no_worktree_text,
-    team_preamble, wave_snapshot, LandRequest, LandingHold, Landings, MemberSignal, MemberSnapshot,
-    PendingBroadcast, PendingDispatch, PendingUserMsg, RefreshState, TeamMember, TeamState,
+    batch_from_lead, is_landing, land_busy_text, land_conflict_text, land_error_text,
+    land_no_worktree_text, team_preamble, wave_snapshot, LandRequest, LandingHold, Landings,
+    MemberSignal, MemberSnapshot, PendingBroadcast, PendingDispatch, PendingUserMsg, RefreshState,
+    TeamMember, TeamState,
 };
 use crate::review::{
     guest_message, split_suggested_prompt, AskJob, GuestReview, ReviewDone, ReviewJob,
 };
 use crate::session_actor::{Actor, ActorCmd, Released, ScheduledSignal};
+use crate::shell_proxy::ShellRuntime;
 use crate::team::{TeamStore, TeamStoreError};
 use crate::throwaway::Throwaways;
 use crate::transcript::{transcript, transcript_sections};
@@ -118,6 +120,8 @@ pub struct SessionManager {
     landings: Landings,
     /// Builders whose worktree folder is being removed right now.
     pending_removals: HashSet<SessionId>,
+    /// The one shared loopback shell-proxy receiver and per-session wiring.
+    shell_runtime: Arc<ShellRuntime>,
 }
 
 /// Most steers one member may emit during a single turn before they are held as normal broadcasts.
@@ -716,6 +720,14 @@ impl SessionManager {
         })
     }
 
+    fn emit_shell_status_for_dormant(&self, id: SessionId, provider: ProviderId) {
+        if self.live.get(&id).is_some_and(|a| !a.tx.is_closed()) {
+            return;
+        }
+        let status = self.shell_runtime.status_for(provider);
+        self.emit(Some(id), AppEventKind::ShellProxyStatus(status));
+    }
+
     /// Spawns the manager task; call inside a tokio runtime.
     pub fn start(
         providers: Vec<Arc<dyn AgentProvider>>,
@@ -788,6 +800,7 @@ impl SessionManager {
             .and_then(|m| m.parent())
             .map(|d| d.join("worktrees"));
         let supervisor_events = events.clone();
+        let shell_runtime = Arc::new(ShellRuntime::new(tools_exe.as_deref()));
         // Snapshot conversations an earlier run left: hidden from imports until deleted.
         let leftovers = forks_dir.as_deref().map(handoff::read_markers);
         let throwaways = Throwaways::default();
@@ -842,6 +855,7 @@ impl SessionManager {
             pending_wake_cmds: HashMap::new(),
             landings: Landings::default(),
             pending_removals: HashSet::new(),
+            shell_runtime,
         };
         let task = tokio::spawn(manager.run(
             cmd_rx,
@@ -1017,6 +1031,7 @@ impl SessionManager {
                                 m.queued_broadcasts.clear();
                                 m.held.clear();
                                 m.pending_lands.clear();
+                                m.awaiting_lead_report = false;
                                 m.interrupt_epoch += 1;
                                 if let Some(refresh) = m.refresh.take() {
                                     let _ = refresh.cancel.send(true);
@@ -1148,6 +1163,18 @@ impl SessionManager {
                 ManagerCmd::SetPreamble(preamble) => self.preamble = preamble,
                 ManagerCmd::SetChecksPrompt(prompt) => self.checks_prompt = prompt,
                 ManagerCmd::SetChecksByDefault(on) => self.checks_by_default = on,
+                ManagerCmd::SetShellProxyEnabled(on) => {
+                    if self.shell_runtime.set_enabled(on) {
+                        let dormant: Vec<(SessionId, ProviderId)> = self
+                            .dormant
+                            .iter()
+                            .map(|(id, d)| (*id, d.session.provider_id))
+                            .collect();
+                        for (id, provider) in dormant {
+                            self.emit_shell_status_for_dormant(id, provider);
+                        }
+                    }
+                }
                 ManagerCmd::SetMaxBroadcastHops(n) => self.max_broadcast_hops = n.map(|v| v.max(1)),
                 ManagerCmd::SetTeamSteer(on) => self.team_steer = on,
                 ManagerCmd::SetMemoryEnabled(on) => {
@@ -1500,6 +1527,9 @@ impl SessionManager {
         let resume = d.session.provider_session_id.clone();
         let resumed = resume.is_some();
         let tools = self.tools_spec(&d.provider, &d.cwd);
+        let (shell_wiring, shell_status, shell_registration) =
+            self.shell_runtime.prepare(d.provider.id(), d.session.id);
+        self.emit(Some(id), AppEventKind::ShellProxyStatus(shell_status));
         let spawned = d.provider.spawn(SpawnConfig {
             cwd: d.cwd.clone(),
             model_id: d.session.model_id.clone(),
@@ -1509,6 +1539,7 @@ impl SessionManager {
             computer_use: d.computer_use.clone(),
             tools: tools.clone(),
             instructions,
+            shell_wiring,
         });
         match spawned {
             Ok(handle) => {
@@ -1543,7 +1574,12 @@ impl SessionManager {
                 .with_team(d.team)
                 .with_memory(self.memory.clone())
                 .with_worktree_root(worktree_root)
-                .with_saved_team(self.teams_on_disk.clone(), saved_team);
+                .with_saved_team(self.teams_on_disk.clone(), saved_team)
+                .with_shell_runtime(
+                    self.shell_runtime.clone(),
+                    shell_status,
+                    shell_registration,
+                );
                 if d.unstored {
                     actor = actor.unstored();
                 }
@@ -1551,6 +1587,8 @@ impl SessionManager {
                 WakeOutcome::Ready
             }
             Err(e) => {
+                self.shell_runtime
+                    .unregister_session(id, shell_registration);
                 if d.unstored {
                     // No row to open it from again: the next send tries once more.
                     let team_rules = None;
@@ -1934,6 +1972,9 @@ impl SessionManager {
             .then(|| text.clone())
             .flatten();
         let tools = self.tools_spec(&provider, &cwd);
+        let id = session.id;
+        let (shell_wiring, shell_status, shell_registration) =
+            self.shell_runtime.prepare(provider.id(), id);
         let cfg = SpawnConfig {
             cwd: cwd.clone(),
             model_id: session.model_id.clone(),
@@ -1943,16 +1984,24 @@ impl SessionManager {
             computer_use: None,
             tools: tools.clone(),
             instructions,
+            shell_wiring,
         };
-        let handle = provider.spawn(cfg).map_err(|e| e.to_string())?;
+        let handle = match provider.spawn(cfg) {
+            Ok(handle) => handle,
+            Err(e) => {
+                self.shell_runtime
+                    .unregister_session(id, shell_registration);
+                return Err(e.to_string());
+            }
+        };
         let delivered = handle.instructions_delivered;
         let _ = self
             .writer
             .send(WriteOp::TouchWorkspace(session.workspace_id));
         flush(&self.writer).await;
-        let id = session.id;
         let (workspace_id, place_cwd) = (session.workspace_id, cwd.clone());
         self.emit(Some(id), AppEventKind::SessionCreated(session.clone()));
+        self.emit(Some(id), AppEventKind::ShellProxyStatus(shell_status));
         let actor = Actor::new(
             session,
             cwd.clone(),
@@ -1973,7 +2022,8 @@ impl SessionManager {
         })
         .with_tools(tools)
         .with_memory(self.memory.clone())
-        .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()));
+        .with_scheduled(scheduled.then(|| self.scheduled_tx.clone()))
+        .with_shell_runtime(self.shell_runtime.clone(), shell_status, shell_registration);
         self.settle(id, workspace_id, &place_cwd, None, None);
         self.push_memory_snapshot(Place {
             workspace_id,
@@ -2165,6 +2215,7 @@ impl SessionManager {
                     guest_reviews: Vec::new(),
                 },
             );
+            self.emit_shell_status_for_dormant(id, target);
             self.emit(
                 Some(id),
                 AppEventKind::ProviderSwitched {
@@ -2630,6 +2681,7 @@ impl SessionManager {
         }
         match (cwd, self.provider(session.provider_id)) {
             (Some(cwd), Some(provider)) => {
+                let provider_id = session.provider_id;
                 self.settle(id, session.workspace_id, &cwd, None, None);
                 self.push_memory_snapshot(Place {
                     workspace_id: session.workspace_id,
@@ -2654,6 +2706,7 @@ impl SessionManager {
                         guest_reviews: Vec::new(),
                     },
                 );
+                self.emit_shell_status_for_dormant(id, provider_id);
                 self.emit(Some(id), AppEventKind::Status(SessionStatus::Idle));
             }
             (None, _) => self.emit(
@@ -3065,6 +3118,7 @@ impl SessionManager {
             interrupt_epoch: 0,
             suppress_broadcasts: false,
             turn_steers: 0,
+            awaiting_lead_report: false,
             queued_user: VecDeque::new(),
             queued_broadcasts: VecDeque::new(),
             held: Vec::new(),
@@ -4699,6 +4753,7 @@ impl SessionManager {
                         // and any stale Idle from an earlier turn is ignored.
                         member.dispatch_seq += 1;
                         member.suppress_broadcasts = false;
+                        member.awaiting_lead_report = false;
                         delivered_any = true;
                         if refresh {
                             member.status = SessionStatus::Starting;
@@ -4905,10 +4960,14 @@ impl SessionManager {
                             message_id,
                             |b| b.team_message_id,
                         ) {
+                            let batch = vec![item];
+                            let from_lead =
+                                batch_from_lead(&batch, lead.as_deref(), &team.members[i].handle);
+                            team.members[i].awaiting_lead_report |= from_lead;
                             team.members[i].dispatch_seq += 1;
                             forwards.push(Forward::Broadcast {
                                 sid,
-                                batch: vec![item],
+                                batch,
                                 dispatch_seq: team.members[i].dispatch_seq,
                                 epoch: team.members[i].interrupt_epoch,
                             });
@@ -5288,6 +5347,7 @@ impl SessionManager {
                             (true, true)
                         }
                         SessionStatus::Error(_) | SessionStatus::Closed => {
+                            member.awaiting_lead_report = false;
                             self.live.remove(&session_id);
                             (false, true)
                         }
@@ -5382,6 +5442,17 @@ impl SessionManager {
                 if broadcasts.is_empty() {
                     return;
                 }
+                if !sender_is_lead {
+                    if let Some(team) = self
+                        .teams
+                        .get_mut(&multi_id)
+                        .filter(|t| t.generation == generation)
+                    {
+                        if let Some(member) = team.member_mut(session_id) {
+                            member.awaiting_lead_report = false;
+                        }
+                    }
+                }
 
                 for b in broadcasts {
                     let route = {
@@ -5462,7 +5533,7 @@ impl SessionManager {
                                     .is_some_and(|m| !m.suppress_broadcasts)
                             })
                         });
-                        let can_steer = team_steer
+                        let can_steer = (team_steer || sender_is_lead)
                             && b.steer
                             && !team.broadcasts_paused
                             && sender_turn_steers < MAX_TURN_STEERS
@@ -5506,6 +5577,13 @@ impl SessionManager {
                             let status_summary = team.status_summary();
                             for sid in &steered_ids {
                                 if let Some(recipient) = team.member_mut(*sid) {
+                                    let recipient_is_lead =
+                                        lead_handle.as_deref().is_some_and(|lead| {
+                                            lead.eq_ignore_ascii_case(&recipient.handle)
+                                        });
+                                    if sender_is_lead && !recipient_is_lead {
+                                        recipient.awaiting_lead_report = true;
+                                    }
                                     recipient.dispatch_seq += 1;
                                     steered_forwards.push((
                                         *sid,
@@ -5677,6 +5755,34 @@ impl SessionManager {
             )
         };
         self.deliver_broadcasts(multi_id, sender, held, &[]).await;
+        if !is_lead && sender_idle {
+            if let Some(team) = self.teams.get_mut(&multi_id) {
+                if let Some(lead) = team.multi.leader().map(str::to_string) {
+                    if let Some(member) = team.member_mut(sender) {
+                        if member.awaiting_lead_report
+                            && member.background == 0
+                            && member.queued_user.is_empty()
+                            && member.queued_broadcasts.is_empty()
+                        {
+                            member.awaiting_lead_report = false;
+                            member.queued_broadcasts.push_front(PendingBroadcast {
+                                team_message_id: Uuid::new_v4(),
+                                sender_handle: sender_handle.clone(),
+                                targets: vec![sender_handle.clone()],
+                                requested: Vec::new(),
+                                content: format!(
+                                    "You finished a turn from @{lead} without broadcasting. @{lead} cannot see normal text. If you have results, findings, or a blocker for @{lead}, send them now in <broadcast to=\"@{lead}\">...</broadcast>; if no reply is needed, answer in normal text only."
+                                ),
+                                digest: None,
+                                notice: true,
+                                land: Vec::new(),
+                                land_allowed: true,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         if is_lead && sender_idle && !pending_lands.is_empty() {
             self.queue_land_note(multi_id, sender, pending_lands);
         }
@@ -5981,6 +6087,7 @@ impl SessionManager {
                     let refresh = refresh_needed(member, dir_ready, now);
                     member.dispatch_seq += 1;
                     member.suppress_broadcasts = false;
+                    member.awaiting_lead_report = false;
                     if refresh {
                         member.status = SessionStatus::Starting;
                         planned.push(Next::Refresh {
@@ -6005,7 +6112,10 @@ impl SessionManager {
                     }
                 } else if (force_broadcasts || !paused) && !member.queued_broadcasts.is_empty() {
                     let batch: Vec<PendingBroadcast> = member.queued_broadcasts.drain(..).collect();
-                    let refresh = refresh_needed(member, dir_ready, now);
+                    member.awaiting_lead_report |=
+                        batch_from_lead(&batch, lead.as_deref(), &member.handle);
+                    let refresh = refresh_needed(member, dir_ready, now)
+                        && !batch.iter().all(|b| b.notice && b.land.is_empty());
                     member.dispatch_seq += 1;
                     member.suppress_broadcasts = false;
                     if refresh {
@@ -6264,6 +6374,7 @@ impl SessionManager {
             m.queued_broadcasts.clear();
             m.held.clear();
             m.pending_lands.clear();
+            m.awaiting_lead_report = false;
             m.interrupt_epoch += 1;
             if let Some(refresh) = m.refresh.take() {
                 let _ = refresh.cancel.send(true);
@@ -6768,6 +6879,7 @@ mod tests {
             interrupt_epoch: 0,
             suppress_broadcasts: false,
             turn_steers: 0,
+            awaiting_lead_report: false,
             queued_user: VecDeque::new(),
             queued_broadcasts: VecDeque::new(),
             held: Vec::new(),

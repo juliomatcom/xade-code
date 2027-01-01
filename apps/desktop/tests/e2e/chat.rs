@@ -576,7 +576,8 @@ fn background_checks_card_stays_visible_during_autonomous_followup() {
     // Claude then starts its Bash command (paused).
     x.advance();
     x.wait_for("the autonomous Bash call", |ui| {
-        ui.query_by_label_contains("echo inspect-bg").is_some()
+        // On its tool card and on the working line.
+        ui.query_all_by_label_contains("echo inspect-bg").count() > 0
     });
     assert!(
         x.ui.query_by_label(&passed).is_some() && x.ui.query_by_label(&failed).is_some(),

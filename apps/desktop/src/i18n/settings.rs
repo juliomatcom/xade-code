@@ -268,6 +268,10 @@ pub struct Strings {
     pub sm_checks_by_default: &'static str,
     /// Explanation of `checks_by_default`.
     pub sm_checks_by_default_desc: &'static str,
+    /// Setting: verify piped checks through the shell wrapper.
+    pub sm_shell_proxy: &'static str,
+    /// Explanation of `shell_proxy_enabled`.
+    pub sm_shell_proxy_desc: &'static str,
     pub sm_team_send_while_running: &'static str,
     pub sm_team_send_while_running_desc: &'static str,
     pub sm_max_broadcast_hops: &'static str,
@@ -470,8 +474,10 @@ pub const EN: Strings = Strings {
     sm_shared_memory_desc: "Lets sessions share the notes kept in the memory folder. On by default.",
     sm_checks_by_default: "Checks on by default",
     sm_checks_by_default_desc: "New sessions and teams run the smallest relevant tests, builds and linters after code changes and report them on the result card. Each chat can toggle this in its composer. On by default.",
+    sm_shell_proxy: "Verify checks",
+    sm_shell_proxy_desc: "Verify every test, build, and lint check an agent runs for proof that it passed or failed.",
     sm_team_send_while_running: "Messages between team agents",
-    sm_team_send_while_running_desc: "The same for agents of a team writing to each other while a turn runs. Queue holds their messages; Steer lets one correct a working teammate at once, and ordinary messages still wait. Queue by default.",
+    sm_team_send_while_running_desc: "The same for agents of a team writing to each other while a turn runs. A team's Lead can always steer a working teammate at once with steer=\"true\"; Queue or Steer here controls other teammates and Leadless teams. Ordinary messages still wait. Queue by default.",
     sm_max_broadcast_hops: "Max broadcast hops",
     sm_max_broadcast_hops_desc: "How many agent-to-agent broadcasts a team may chain in a row before it pauses, from 1 to 1000. Leave it blank to turn the limit off (the default).",
     sm_word_wrap: "Word wrap",

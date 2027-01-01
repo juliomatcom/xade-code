@@ -13,6 +13,7 @@ pub mod proc;
 pub mod provider;
 pub mod question;
 pub mod schedule;
+pub mod shell;
 mod slug;
 pub mod team;
 pub mod token_rate;
@@ -49,6 +50,14 @@ pub use provider::{AgentProvider, SessionHandle};
 pub use schedule::{
     parse_schedule_status, strip_schedule_status, Recurrence, ScheduleStatus,
     ScheduleValidationError, ScheduledTask, ALL_DAYS, MIN_INTERVAL_MINUTES, SCHEDULED_PREAMBLE,
+};
+pub use shell::{
+    set_shell_run, shell_run_engine, supports_shell_wiring, ShellEngine, ShellPipe, ShellPipeWire,
+    ShellPlatform, ShellProxyInactiveReason, ShellProxyStatus, ShellRun, ShellRunWire, ShellStage,
+    ShellStageWire, ShellWireMessage, ShellWiring, SHELL_RUN_KEY, SHELL_RUN_SCHEMA_VERSION,
+    XADE_SHELL_DIR_ENV, XADE_SHELL_ORIG_OVERRIDE_ENV, XADE_SHELL_ORIG_SHELL_ENV,
+    XADE_SHELL_OVERRIDE_ENV, XADE_SHELL_PORT_ENV, XADE_SHELL_SESSION_ENV, XADE_SHELL_TOKEN_ENV,
+    XADE_SHELL_UNSET_VALUE,
 };
 pub use team::{
     clean_role, format_team_instructions, format_team_roles, format_team_roles_with_worktrees,

@@ -37,6 +37,7 @@ fn helper(cwd: &str) {
     let _guard = rt.enter();
     let _handle = ClaudeProvider::new()
         .spawn(SpawnConfig {
+            shell_wiring: None,
             cwd: cwd.into(),
             model_id: "haiku".into(),
             effort: Effort::Default,

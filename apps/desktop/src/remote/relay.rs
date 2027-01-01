@@ -2824,6 +2824,7 @@ mod tests {
             is_error: false,
             output: "ok".into(),
             cut: false,
+            shell_run: None,
         }];
         xade_core::set_subagent_shell(&mut payload, &runs);
         let payload = payload.unwrap();

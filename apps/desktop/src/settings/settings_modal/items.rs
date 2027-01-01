@@ -87,6 +87,7 @@ pub enum Setting {
     InputBreakAll,
     SharedMemory,
     ChecksByDefault,
+    ShellProxyEnabled,
     MaxBroadcastHops,
     SendWhileRunning,
     TeamSendWhileRunning,
@@ -108,7 +109,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 32] = [
+    pub const ALL: [Setting; 33] = [
         Setting::Language,
         Setting::RestoreWindows,
         Setting::TerminalShell,
@@ -123,6 +124,7 @@ impl Setting {
         Setting::InputBreakAll,
         Setting::SharedMemory,
         Setting::ChecksByDefault,
+        Setting::ShellProxyEnabled,
         Setting::MaxBroadcastHops,
         Setting::SendWhileRunning,
         Setting::TeamSendWhileRunning,
@@ -162,6 +164,7 @@ impl Setting {
             Setting::InputBreakAll => "input_break_all",
             Setting::SharedMemory => "shared_memory",
             Setting::ChecksByDefault => "checks_by_default",
+            Setting::ShellProxyEnabled => "shell_proxy_enabled",
             Setting::TeamSendWhileRunning => "team_send_while_running",
             Setting::MaxBroadcastHops => "max_broadcast_hops",
             Setting::WordWrap => "word_wrap",
@@ -209,6 +212,7 @@ impl Setting {
             | Setting::InputBreakAll
             | Setting::SharedMemory
             | Setting::ChecksByDefault
+            | Setting::ShellProxyEnabled
             | Setting::TeamSendWhileRunning
             | Setting::MaxBroadcastHops => Tab::Chat,
             Setting::WordWrap
@@ -250,6 +254,7 @@ impl Setting {
             Setting::ChecksByDefault => {
                 (|t| t.sm_checks_by_default, |t| t.sm_checks_by_default_desc)
             }
+            Setting::ShellProxyEnabled => (|t| t.sm_shell_proxy, |t| t.sm_shell_proxy_desc),
             Setting::TeamSendWhileRunning => (
                 |t| t.sm_team_send_while_running,
                 |t| t.sm_team_send_while_running_desc,

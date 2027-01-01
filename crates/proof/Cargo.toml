@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 xade-core = { path = "../core" }
+brush-parser = "=0.5.0"
 serde_json = "=1.0.154"
 sha2 = "=0.11.3"
 tempfile = "=3.27.0"

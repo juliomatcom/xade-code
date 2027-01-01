@@ -26,6 +26,7 @@ async fn main() {
         return;
     }
     let mut h = match provider.spawn(SpawnConfig {
+        shell_wiring: None,
         cwd,
         model_id: model,
         effort: Effort::Default,

@@ -148,6 +148,8 @@ pub struct Config {
     pub shared_memory: bool,
     /// Whether new sessions and teams have checks (tests, builds, linters) on.
     pub checks_by_default: bool,
+    /// Whether session processes get the shell wrapper that verifies piped checks.
+    pub shell_proxy_enabled: bool,
     /// Whether anything animated in 3D is drawn, whatever the theme: the check vessels of result
     /// cards and the theme's effect.
     pub animations_3d: bool,
@@ -253,6 +255,7 @@ impl Default for Config {
             terminal_transparency: DEFAULT_TERMINAL_TRANSPARENCY,
             shared_memory: true,
             checks_by_default: true,
+            shell_proxy_enabled: true,
             animations_3d: true,
             local_ai_disabled_tools: DEFAULT_DISABLED_TOOLS
                 .iter()
@@ -412,6 +415,11 @@ impl Config {
             None => {}
             Some(Value::Bool(b)) => cfg.checks_by_default = *b,
             Some(_) => return Err("checks_by_default must be true or false".into()),
+        }
+        match obj.get("shell_proxy_enabled") {
+            None => {}
+            Some(Value::Bool(b)) => cfg.shell_proxy_enabled = *b,
+            Some(_) => return Err("shell_proxy_enabled must be true or false".into()),
         }
         match obj.get("animations_3d") {
             // Its name up to 0.67.0, when vessels were all there was: who turned them off stays so.

@@ -8,7 +8,7 @@ use xade_core::checks::{ReportedCheck, ReportedStatus};
 use crate::detect::{segment_check, short_command, CheckOutcome};
 use crate::dir::{self, CheckDir, EditEvent, Scope, SegmentDepth};
 use crate::observe::ObservedCheck;
-use crate::shell::{matching_tokens, split_segments, unwrap_shell};
+use crate::parser;
 use crate::tree_print::TreePrint;
 
 /// A row's base status before freshness is applied.
@@ -152,6 +152,18 @@ pub(crate) fn resolve_checks(
                 {
                     continue;
                 }
+                if obs.segment_dirs.is_some() {
+                    let failed = failed_check_segments(obs);
+                    if !failed.is_empty() {
+                        for index in failed {
+                            if segment_fixed(obs, index, observed, None, scope) {
+                                continue;
+                            }
+                            rows.push(native_failed_segment_row(obs, index, scope, false));
+                        }
+                        continue;
+                    }
+                }
                 let (status, started_at) = match obs.outcome {
                     CheckOutcome::Failed => (CheckStatus::Failed, None),
                     CheckOutcome::Passed => (CheckStatus::Passed, Some(obs.started_at)),
@@ -192,7 +204,7 @@ pub(crate) fn resolve_checks(
                 .iter()
                 .filter(|check| matches!(check.status, ReportedStatus::Pass | ReportedStatus::Fail))
                 .map(|check| {
-                    let tokens = matching_tokens(&unwrap_shell(&check.detail));
+                    let tokens = parser::matching_tokens(&parser::unwrap_shell(&check.detail));
                     (check.status, tokens, check.detail.clone())
                 })
                 .filter(|(_, tokens, _)| !tokens.is_empty())
@@ -254,7 +266,7 @@ pub(crate) fn resolve_checks(
                                         status,
                                         started_at,
                                         ended_at,
-                                        obs_no_tests(matched.obs, status),
+                                        no_tests_for(matched.zero_tests, status),
                                         was_failing,
                                         started_at.and(matched.obs.tree),
                                     )
@@ -354,6 +366,24 @@ pub(crate) fn resolve_checks(
                 .into_iter()
                 .filter(|o| o.outcome == CheckOutcome::Failed || o.background_call.is_some())
             {
+                if obs.segment_dirs.is_some() {
+                    let failed = failed_check_segments(obs);
+                    if !failed.is_empty() {
+                        if observed_fixed(obs, observed, Some(report.as_slice()), scope) {
+                            continue;
+                        }
+                        for index in failed {
+                            if segment_fixed(obs, index, observed, Some(report.as_slice()), scope) {
+                                continue;
+                            }
+                            if report_covers_segment(observed, obs, index, &report, scope) {
+                                continue;
+                            }
+                            rows.push(native_failed_segment_row(obs, index, scope, true));
+                        }
+                        continue;
+                    }
+                }
                 let covered_by_fail = entries.iter().any(|(status, tokens, detail)| {
                     *status == ReportedStatus::Fail
                         && (tokens_contain(&obs.tokens, tokens)
@@ -505,7 +535,7 @@ fn later_check_status(
     report: Option<&[ReportedCheck]>,
     scope: &Scope,
 ) -> Option<CheckStatus> {
-    if row.status == CheckStatus::Failed && matched.obs.zero_tests {
+    if row.status == CheckStatus::Failed && matched.zero_tests {
         return None;
     }
     match matched.outcome {
@@ -556,7 +586,7 @@ fn apply_later_match(
     } else {
         matched.obs.ended_at
     };
-    row.no_tests = obs_no_tests(matched.obs, status);
+    row.no_tests = no_tests_for(matched.zero_tests, status);
     row.output_call = matched.obs.call_id.clone();
     row.tree = (status == CheckStatus::Passed)
         .then_some(matched.obs.tree)
@@ -587,7 +617,11 @@ fn foreign_edited_after(matched: &ObservedMatch<'_>, edits: &[EditEvent]) -> boo
 
 /// Whether a row should say "0 tests ran" for its matched observation.
 pub(crate) fn obs_no_tests(obs: &ObservedCheck, status: CheckStatus) -> bool {
-    obs.zero_tests && matches!(status, CheckStatus::Ran | CheckStatus::PassedReported)
+    no_tests_for(obs.zero_tests, status)
+}
+
+fn no_tests_for(zero_tests: bool, status: CheckStatus) -> bool {
+    zero_tests && matches!(status, CheckStatus::Ran | CheckStatus::PassedReported)
 }
 
 /// Whether the report entry is about this observed command.
@@ -662,56 +696,90 @@ pub(crate) fn same_check(a: &[String], b: &[String]) -> bool {
     tokens_contain(a, b) || tokens_contain(b, a)
 }
 
-/// The identity tokens of a check attempt's check segments; failed segments when known.
-pub(crate) fn check_segments(obs: &ObservedCheck) -> Vec<Vec<String>> {
-    let mut all = Vec::new();
-    let mut failed = Vec::new();
-    for (i, segment) in obs.segments.iter().enumerate() {
-        if segment_check(segment).is_none() {
-            continue;
-        }
-        let tokens = identity_tokens(segment);
-        if tokens.is_empty() {
-            continue;
-        }
-        if obs.segment_outcomes.get(i) == Some(&CheckOutcome::Failed) {
-            failed.push(tokens.clone());
-        }
-        all.push(tokens);
-    }
-    if failed.is_empty() {
-        all
-    } else {
-        failed
-    }
-}
-
-/// Whether a later run of the same check passed, or ran without failure and a matching
-/// reported check says it passed.
-pub(crate) fn later_passes(
-    later: &ObservedCheck,
+/// Whether check segment `index` of `obs` passes itself and is not a zero-test run.
+fn segment_passes(
+    obs: &ObservedCheck,
+    index: usize,
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
     scope: &Scope,
 ) -> bool {
-    if later.zero_tests {
+    let zero_tests = obs
+        .segment_zero_tests
+        .get(index)
+        .copied()
+        .unwrap_or(obs.zero_tests);
+    if zero_tests {
         return false;
     }
-    match later.outcome {
+    match obs
+        .segment_outcomes
+        .get(index)
+        .copied()
+        .unwrap_or(obs.outcome)
+    {
         CheckOutcome::Passed => true,
-        CheckOutcome::Failed | CheckOutcome::Running | CheckOutcome::Stopped => false,
         CheckOutcome::Ran => report.is_some_and(|report| {
             report.iter().any(|check| {
                 check.status == ReportedStatus::Pass
                     && latest_matching(observed, &check.detail, scope).is_some_and(|matched| {
-                        std::ptr::eq(matched.obs, later) && matched.outcome != CheckOutcome::Failed
+                        std::ptr::eq(matched.obs, obs)
+                            && matched.found.contains(&index)
+                            && matched.outcome != CheckOutcome::Failed
                     })
             })
         }),
+        CheckOutcome::Failed | CheckOutcome::Running | CheckOutcome::Stopped => false,
     }
 }
 
-/// Whether `later` is a passing run that fixes the failed run `failed`.
+/// Whether `later` holds a passing check segment that fixes failed segment `failed_index` of
+/// `failed`: same known folder and matching check identity, ignoring the rest of either call.
+fn segment_fixed_by_call(
+    later: &ObservedCheck,
+    failed: &ObservedCheck,
+    failed_index: usize,
+    observed: &[ObservedCheck],
+    report: Option<&[ReportedCheck]>,
+    scope: &Scope,
+) -> bool {
+    if later.started_at <= failed.started_at {
+        return false;
+    }
+    let failed_tokens = identity_tokens(&failed.segments[failed_index]);
+    if failed_tokens.is_empty() {
+        return false;
+    }
+    let CheckDir::Known(failed_dir) = segment_dir(scope, failed, failed_index) else {
+        return false;
+    };
+    later.segments.iter().enumerate().any(|(index, segment)| {
+        if segment_check(segment).is_none() {
+            return false;
+        }
+        let tokens = identity_tokens(segment);
+        if tokens.is_empty() || !same_check(&failed_tokens, &tokens) {
+            return false;
+        }
+        matches!(segment_dir(scope, later, index), CheckDir::Known(dir) if dir == failed_dir)
+            && segment_passes(later, index, observed, report, scope)
+    })
+}
+
+/// Whether a failed check segment of `obs` was fixed by a passing segment in a later call.
+fn segment_fixed(
+    obs: &ObservedCheck,
+    index: usize,
+    observed: &[ObservedCheck],
+    report: Option<&[ReportedCheck]>,
+    scope: &Scope,
+) -> bool {
+    observed
+        .iter()
+        .any(|later| segment_fixed_by_call(later, obs, index, observed, report, scope))
+}
+
+/// Whether `later` has a passing segment that fixes a failed check segment of `failed`.
 pub(crate) fn fixes(
     later: &ObservedCheck,
     failed: &ObservedCheck,
@@ -719,36 +787,23 @@ pub(crate) fn fixes(
     report: Option<&[ReportedCheck]>,
     scope: &Scope,
 ) -> bool {
-    let failed_segments = check_segments(failed);
-    if failed_segments.is_empty() {
-        return false;
-    }
-    let same_dir = matches!(
-        (&later.dir, &failed.dir),
-        (CheckDir::Known(later), CheckDir::Known(failed)) if later == failed
-    );
-    later.started_at > failed.started_at
-        && later.kind == failed.kind
-        && same_dir
-        && later_passes(later, observed, report, scope)
-        && {
-            let passed = check_segments(later);
-            failed_segments
-                .iter()
-                .all(|fail| passed.iter().any(|pass| same_check(fail, pass)))
-        }
+    failed_check_segments(failed)
+        .into_iter()
+        .any(|index| segment_fixed_by_call(later, failed, index, observed, report, scope))
 }
 
-/// Whether a failed observed check was fixed by a later passing run of the same check.
+/// Whether every failed check segment of `obs` was fixed by a later passing segment.
 pub(crate) fn observed_fixed(
     obs: &ObservedCheck,
     observed: &[ObservedCheck],
     report: Option<&[ReportedCheck]>,
     scope: &Scope,
 ) -> bool {
-    observed
-        .iter()
-        .any(|later| fixes(later, obs, observed, report, scope))
+    let failed = failed_check_segments(obs);
+    !failed.is_empty()
+        && failed
+            .into_iter()
+            .all(|index| segment_fixed(obs, index, observed, report, scope))
 }
 
 pub(crate) struct ObservedMatch<'a> {
@@ -757,11 +812,93 @@ pub(crate) struct ObservedMatch<'a> {
     /// Whether the outcome belongs to the reported steps and not to others in the same command:
     /// they are all of its steps, or each has its own printed exit code.
     exact: bool,
+    /// Whether any matched test step ran zero tests.
+    zero_tests: bool,
+    /// The step indices matched to the reported check.
+    found: Vec<usize>,
     /// The folder the matched steps ran in, after any `cd` before them.
     dir: CheckDir,
     foreign: bool,
     /// The folder the command started in before its own `cd`.
     start_dir: CheckDir,
+}
+
+/// The failed recognized check step indices of a v2 native observation.
+fn failed_check_segments(obs: &ObservedCheck) -> Vec<usize> {
+    obs.segments
+        .iter()
+        .enumerate()
+        .filter(|(index, segment)| {
+            segment_check(segment).is_some()
+                && obs.segment_outcomes.get(*index) == Some(&CheckOutcome::Failed)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn segment_dir(scope: &Scope, obs: &ObservedCheck, index: usize) -> CheckDir {
+    if let Some(dirs) = &obs.segment_dirs {
+        if let Some(dir) = dirs.get(index) {
+            return dir.clone();
+        }
+        if let Some(dir) = dirs.last() {
+            return dir.clone();
+        }
+    }
+    dir::dir_for_window(
+        scope,
+        &obs.start_dir,
+        &obs.segments,
+        &obs.segment_depths,
+        index,
+    )
+}
+
+fn native_failed_segment_row(
+    obs: &ObservedCheck,
+    index: usize,
+    scope: &Scope,
+    with_times: bool,
+) -> CheckRow {
+    let command = obs.segments[index].join(" ");
+    let dir = segment_dir(scope, obs, index);
+    let foreign = scope.is_foreign(&dir);
+    CheckRow {
+        status: CheckStatus::Failed,
+        name: short_command(&command),
+        description: String::new(),
+        detail: detail_for_observed(scope, &command, &dir, &obs.start_dir),
+        detail_is_command: true,
+        started_at: with_times.then_some(obs.started_at),
+        ended_at: if with_times { obs.ended_at } else { None },
+        no_tests: false,
+        was_failing: false,
+        output_call: obs.call_id.clone(),
+        tree: if with_times { obs.tree } else { None },
+        branch: obs.branch.clone(),
+        dir: Some(dir),
+        foreign,
+        foreign_edited_after: false,
+        wrong_checkout: None,
+    }
+}
+
+/// Whether any report entry's matched steps include this observed check segment.
+fn report_covers_segment(
+    observed: &[ObservedCheck],
+    obs: &ObservedCheck,
+    index: usize,
+    report: &[ReportedCheck],
+    scope: &Scope,
+) -> bool {
+    report
+        .iter()
+        .filter(|check| check.status != ReportedStatus::Skip)
+        .any(|check| {
+            latest_matching_for(observed, &check.detail, scope, None).is_some_and(|matched| {
+                std::ptr::eq(matched.obs, obs) && matched.found.contains(&index)
+            })
+        })
 }
 
 /// Steps that only move around, print or trim output, so they prove nothing about a check.
@@ -826,6 +963,14 @@ fn dir_for_match(
     only_neutral: bool,
 ) -> CheckDir {
     let index = match_dir_index(obs, found, only_neutral);
+    if let Some(dirs) = &obs.segment_dirs {
+        if let Some(dir) = dirs.get(index) {
+            return dir.clone();
+        }
+        if let Some(dir) = dirs.last() {
+            return dir.clone();
+        }
+    }
     dir::dir_for_window(
         scope,
         &obs.start_dir,
@@ -841,7 +986,7 @@ fn latest_matching_for<'a>(
     scope: &Scope,
     required_dir: Option<&CheckDir>,
 ) -> Option<ObservedMatch<'a>> {
-    let reported = unwrap_shell(reported);
+    let reported = parser::unwrap_shell(reported);
     let reported_segments = dir::parsed_segments_filtered(reported.as_ref());
     let reported_tokens: Vec<Vec<String>> = reported_segments
         .iter()
@@ -876,12 +1021,22 @@ fn latest_matching_for<'a>(
             let own: Vec<usize> = (0..obs.segments.len())
                 .filter(|&i| only_neutral || !is_neutral_step(&obs.segments[i]))
                 .collect();
-            let found = own.windows(steps.len()).find(|window| {
+            let matches_window = |window: &[usize]| {
                 window
                     .iter()
                     .zip(&steps)
                     .all(|(&i, step)| obs.segments[i] == *step)
-            })?;
+            };
+            // A v2 native call can run the same check more than once ("cargo test; cargo fmt;
+            // cargo test"); its last matching window is the latest result for that check.
+            let found = if obs.segment_dirs.is_some() {
+                own.windows(steps.len())
+                    .rev()
+                    .find(|window| matches_window(window))?
+            } else {
+                own.windows(steps.len())
+                    .find(|window| matches_window(window))?
+            };
             let obs_dir = dir_for_match(scope, obs, found, only_neutral);
             let step = match_dir_index(obs, found, only_neutral);
             let obs_key_for = || dir::raw_dir_key_to(&obs.segments, &obs.segment_depths, step);
@@ -921,6 +1076,13 @@ fn latest_matching_for<'a>(
                 CheckOutcome::Ran
             };
             let foreign = scope.is_foreign(&obs_dir);
+            let zero_tests = if obs.segment_zero_tests.is_empty() {
+                obs.zero_tests
+            } else {
+                found
+                    .iter()
+                    .any(|&i| obs.segment_zero_tests.get(i).copied().unwrap_or(false))
+            };
             Some(ObservedMatch {
                 obs,
                 outcome,
@@ -928,6 +1090,8 @@ fn latest_matching_for<'a>(
                     || found
                         .iter()
                         .all(|&i| obs.segment_exact.get(i).copied().unwrap_or(false)),
+                zero_tests,
+                found: found.to_vec(),
                 dir: obs_dir,
                 foreign,
                 start_dir: obs.start_dir.clone(),
@@ -949,37 +1113,31 @@ fn quote_cd_path(path: &Path) -> String {
 /// the session folder.
 fn rewrite_cd_prefix(detail: &str, target: &Path) -> String {
     let trimmed = detail.trim();
-    let segments = split_segments(trimmed);
-    let base = trimmed.as_ptr() as usize;
+    let parsed = parser::parse_command(trimmed);
     let mut cut = 0usize;
     let mut consumed = false;
-    for segment in segments {
-        let tokens = matching_tokens(segment);
-        if tokens.is_empty() {
-            continue;
+    if let Ok(parsed) = parsed {
+        for segment in &parsed.segments {
+            if segment.tokens.first().map(String::as_str) != Some("cd") {
+                break;
+            }
+            let Some((start, end)) = segment.span else {
+                break;
+            };
+            consumed = true;
+            let after = trimmed[end..].trim_start();
+            let at = end + trimmed[end..].len() - after.len();
+            if trimmed[at..].starts_with("&&") {
+                cut = at + 2;
+            } else if trimmed[at..].starts_with(';') || trimmed[at..].starts_with('\n') {
+                cut = at + 1;
+            } else {
+                cut = start;
+                break;
+            }
         }
-        if tokens.first().map(String::as_str) != Some("cd") {
-            break;
-        }
-        let start = (segment.as_ptr() as usize).saturating_sub(base);
-        cut = start + segment.len();
-        consumed = true;
-        let rest = &trimmed[cut..];
-        let after_ws = rest.trim_start();
-        cut += rest.len() - after_ws.len();
-        if after_ws.starts_with("&&") {
-            cut += 2;
-        } else if after_ws.starts_with(';') || after_ws.starts_with('\n') {
-            cut += 1;
-        } else {
-            cut = start;
-            break;
-        }
-        let tail = &trimmed[cut..];
-        let tail_trimmed = tail.trim_start();
-        cut += tail.len() - tail_trimmed.len();
     }
-    let suffix = if consumed {
+    let suffix = if consumed && cut > 0 {
         trimmed[cut..].trim_start()
     } else {
         trimmed

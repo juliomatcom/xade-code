@@ -367,6 +367,7 @@ pub(crate) struct TurnView<'a> {
     pub review_running: Option<ProviderId>,
     pub owner: ShaderOwner,
     pub checks_enabled: bool,
+    pub shell_proxy_inactive: Option<xade_core::ShellProxyInactiveReason>,
     pub busy: bool,
     /// Check names triggered from the current card; they spin in place of their Run button.
     pub running_checks: &'a [String],
@@ -710,6 +711,7 @@ impl TurnView<'_> {
             turn_checks,
             running,
         } = caches;
+        result_cards.set_shell_proxy_inactive(self.shell_proxy_inactive);
         let tree =
             tree_in_turn(turn, turn_files).map(|(anchor, changes)| (anchor, changes.files.len()));
         let file_count = match tree {

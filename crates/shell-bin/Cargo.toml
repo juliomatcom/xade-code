@@ -1,0 +1,22 @@
+[package]
+name = "xade-shell-bin"
+version = "0.51.1"
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "xade-shell"
+path = "src/main.rs"
+
+[dependencies]
+brush-core = "=0.6.0"
+brush-builtins = "=0.3.0"
+brush-parser = "=0.5.0"
+xade-core = { path = "../core" }
+serde_json = "=1.0.154"
+tokio = { version = "=1.54.1", default-features = false, features = ["rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

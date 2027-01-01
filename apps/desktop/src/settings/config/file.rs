@@ -37,6 +37,7 @@ pub(super) fn defaults_json() -> String {
         ),
         ("shared_memory", value(true)),
         ("checks_by_default", value(true)),
+        ("shell_proxy_enabled", value(true)),
         ("input_break_all", value(true)),
         ("send_on_enter", value(true)),
         ("send_while_running", value("queue")),
@@ -359,6 +360,10 @@ pub(crate) fn managed(cfg: &Config) -> Vec<(&'static str, Managed)> {
         (
             "checks_by_default",
             Managed::Value(cfg.checks_by_default.into()),
+        ),
+        (
+            "shell_proxy_enabled",
+            Managed::Value(cfg.shell_proxy_enabled.into()),
         ),
         (
             "input_break_all",

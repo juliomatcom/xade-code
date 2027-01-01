@@ -39,6 +39,10 @@ A member with the **Lead** role turns on Lead routing for a chat started from th
 - A Lead message that names no teammate stays in the Team feed and is not delivered; Xade Code sends the Lead one reminder to name a teammate.
 - The roles are copied into a chat when it starts. Editing or deleting the saved team later does not change an open chat.
 
+The Lead can always steer a working teammate with `<broadcast to="@handle" steer="true">` to stop or correct its current work.
+
+When a teammate finishes a turn from the Lead without broadcasting, Xade Code sends it one reminder to report results or blockers back to the Lead. Silent reminder turns are not nudged again, and a team without a Lead never sends this reminder.
+
 The star in the **Members** tab is separate from the Lead role. It still chooses the **To:** pill for a new chat when no member has the Lead role, and it hides while a row has the Lead role. Choosing the Lead role does not change the star, and choosing the star does not add a role. Only one member can have the Lead role at a time.
 
 **Duplicate** (the copy icon before **Remove**) appends a copy of that member at the end of the list, with a new name ending `-2`, `-3`, and so on, and copies its instructions block. It copies the role too, except that a Lead copy gets no role. The original handles stay the same.

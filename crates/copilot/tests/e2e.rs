@@ -33,6 +33,7 @@ macro_rules! e2e {
 fn spawn(provider: &CopilotProvider, dir: &std::path::Path, auto: bool) -> SessionHandle {
     provider
         .spawn(SpawnConfig {
+            shell_wiring: None,
             cwd: dir.to_path_buf(),
             model_id: "auto".into(),
             effort: Effort::Default,
@@ -200,6 +201,7 @@ async fn a_chosen_model_and_effort_are_set_before_the_prompt() {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut h = provider
         .spawn(SpawnConfig {
+            shell_wiring: None,
             cwd: dir.path().to_path_buf(),
             model_id: "claude-haiku-5.5".into(),
             effort: Effort::High,

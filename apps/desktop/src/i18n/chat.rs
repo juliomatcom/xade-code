@@ -101,8 +101,6 @@ pub struct Strings {
     pub composer_tip_steer_or_queue: fn(&str) -> String,
     /// When the model last answered (relative time).
     pub conversation_last_reply: fn(&str) -> String,
-    /// Progress line while the model thinks (token estimate).
-    pub conversation_thinking: fn(u64) -> String,
     /// Thinking effort level.
     pub effort_default: &'static str,
     /// Thinking effort level.
@@ -391,6 +389,17 @@ pub struct Strings {
     pub checks_triggered_by_tip: fn(&str, &str) -> String,
     /// Checks report: footer line naming when a local rerun last updated the checks.
     pub checks_last_updated: fn(&str) -> String,
+    /// Tooltip on checks cards when the shell wrapper cannot verify piped checks automatically:
+    /// the provider has no custom shell hook.
+    pub checks_shell_wrapper_unsupported_provider: &'static str,
+    /// Tooltip when the user's shell is not bash.
+    pub checks_shell_wrapper_unsupported_shell: &'static str,
+    /// Tooltip when shell wrappers are unavailable on this system.
+    pub checks_shell_wrapper_unsupported_platform: &'static str,
+    /// Tooltip when the shell-wrapper probe failed.
+    pub checks_shell_wrapper_probe_failed: &'static str,
+    /// Tooltip when the shell wrapper is turned off in Settings.
+    pub checks_shell_wrapper_disabled: &'static str,
     /// Run-check prompt: first line.
     pub checks_run_single_header: &'static str,
     /// Run-check prompt: instructions after the check.
@@ -475,6 +484,14 @@ pub struct Strings {
     pub worktree_remove_label: &'static str,
     /// Tooltip of the remove-worktree trash button.
     pub worktree_remove_tip: &'static str,
+    /// Working line: the turn runs and nothing more specific is known.
+    pub working_busy: &'static str,
+    /// Working line of the CLI reviewing a chat's changes.
+    pub working_reviewing: &'static str,
+    /// Working line while the model thinks.
+    pub working_thinking: &'static str,
+    /// Working line while the turn waits for an approval or an answer.
+    pub working_waiting: &'static str,
 }
 
 pub const EN: Strings = Strings {
@@ -547,7 +564,10 @@ pub const EN: Strings = Strings {
         format!("Steer: sent into the running turn ({other} to queue)")
     },
     conversation_last_reply: |ago| format!("Last reply {ago}"),
-    conversation_thinking: |n| format!("Thinking\u{2026} ~{n} tokens"),
+    working_busy: "Working",
+    working_reviewing: "Reviewing",
+    working_thinking: "Thinking",
+    working_waiting: "Waiting for you",
     effort_default: "Default",
     effort_high: "High",
     effort_low: "Low",
@@ -718,6 +738,11 @@ pub const EN: Strings = Strings {
     checks_triggered_by: |model| format!("Triggered by {model}"),
     checks_triggered_by_tip: |cli, model| format!("{cli} \u{00b7} Triggered by {model}"),
     checks_last_updated: |when| format!("Last updated {when}"),
+    checks_shell_wrapper_unsupported_provider: "Some checks can't be verified automatically: this agent isn't supported yet.",
+    checks_shell_wrapper_unsupported_shell: "Some checks can't be verified automatically: your shell isn't bash.",
+    checks_shell_wrapper_unsupported_platform: "Some checks can't be verified automatically on this platform.",
+    checks_shell_wrapper_probe_failed: "Some checks can't be verified automatically: verification couldn't start.",
+    checks_shell_wrapper_disabled: "Some checks can't be verified automatically: turned off in Settings.",
     checks_run_single_header: "Run this check:",
     checks_run_single_tail: "Run only this check, do not change any files, and report the result.",
     checks_fix_failed_header: "Fix these failed checks:",

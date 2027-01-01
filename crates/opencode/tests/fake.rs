@@ -142,11 +142,31 @@ fn tool(id: &str, status: &str) -> Value {
 }
 
 fn asks(id: &str, call: &str) -> Value {
+    asks_with(id, call, None)
+}
+
+fn asks_child(id: &str, call: &str) -> Value {
+    asks_with(
+        id,
+        call,
+        Some(json!({"opencode/child-session": {"id": "ses_child", "parentID": SID, "depth": 1}})),
+    )
+}
+
+fn asks_with(id: &str, call: &str, meta: Option<Value>) -> Value {
+    let mut tool = json!({
+        "toolCallId": call,
+        "name": "shell",
+        "status": "pending",
+        "rawInput": {"command": "ls"}
+    });
+    if let Some(meta) = meta {
+        tool["_meta"] = meta;
+    }
     out(
         json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
             "sessionId": SID,
-            "toolCall": {"toolCallId": call, "name": "shell", "status": "pending",
-                         "rawInput": {"command": "ls"}},
+            "toolCall": tool,
             "options": [
                 {"optionId": "once", "kind": "allow_once"},
                 {"optionId": "always", "kind": "allow_always"},
@@ -154,6 +174,15 @@ fn asks(id: &str, call: &str) -> Value {
             ],
         }}),
     )
+}
+
+/// The `debug agents --standalone` output with `build` carrying `permissions`.
+fn agents_json(permissions: Value) -> String {
+    json!([
+        {"id": "explore", "permissions": []},
+        {"id": "build", "permissions": permissions}
+    ])
+    .to_string()
 }
 
 fn ends(label: &str, stop: &str, input: u64) -> Value {
@@ -168,6 +197,7 @@ fn ends(label: &str, stop: &str, input: u64) -> Value {
 impl Fake {
     fn config(model: &str, effort: Effort, auto: bool, resume: Option<&str>) -> SpawnConfig {
         SpawnConfig {
+            shell_wiring: None,
             cwd: std::env::temp_dir(),
             model_id: model.into(),
             effort,
@@ -249,6 +279,12 @@ impl Fake {
             .collect()
     }
 
+    /// Configures `debug agents --standalone` for the mid-turn Auto probe.
+    fn set_probe(&self, config: Value) {
+        std::fs::write(self.dir.path().join("probe.json"), config.to_string())
+            .expect("probe config");
+    }
+
     /// The client's reply to the server request `id`.
     fn reply(&self, id: Value) -> Value {
         self.sent()
@@ -294,6 +330,43 @@ async fn during(h: &mut SessionHandle, time: Duration) -> Vec<ProviderEvent> {
     })
     .await;
     out
+}
+
+/// Waits until the fake CLI has started handling `debug agents --standalone`.
+async fn wait_for_probe_started(f: &Fake) {
+    let start = Instant::now();
+    while !f
+        .read("runs.log")
+        .iter()
+        .any(|run| run["argv"] == json!(["debug", "agents", "--standalone"]))
+    {
+        assert!(start.elapsed() < WAIT, "probe never started");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Waits until the fake probe wrote its done marker and the actor had time to handle it.
+async fn wait_for_probe_done(f: &Fake) {
+    let start = Instant::now();
+    while !f.dir.path().join("probe.done").exists() {
+        assert!(start.elapsed() < WAIT, "probe never finished");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// Whether the client already replied to the server request `id`.
+fn replied(f: &Fake, id: &str) -> bool {
+    f.sent()
+        .iter()
+        .any(|frame| frame["id"] == json!(id) && frame.get("method").is_none())
+}
+
+fn permission_id(evs: &[ProviderEvent]) -> Option<&str> {
+    evs.iter().rev().find_map(|ev| match ev {
+        ProviderEvent::PermissionRequest { request_id, .. } => Some(request_id.as_str()),
+        _ => None,
+    })
 }
 
 fn is_turn(e: &ProviderEvent) -> bool {
@@ -851,8 +924,47 @@ async fn auto_mode_answers_permissions_without_an_event() {
 
 #[tokio::test]
 async fn turning_auto_on_never_auto_allows_in_an_auto_off_process() {
-    // A process spawned with Auto OFF turned user `deny` rules into `ask`: toggling Auto ON must
-    // keep asking until the actor's idle respawn starts a clean process.
+    // A process spawned with Auto OFF injected `ask` rules: when the clean `build` rules still
+    // deny `*` or a guarded action, toggling Auto ON keeps asking until the actor's idle respawn
+    // starts a clean process.
+    for deny in ["*", "shell"] {
+        let mut s = ready();
+        s.extend([
+            request("session/prompt", "p"),
+            asks("r1", "c1"),
+            line(),
+            asks("r2", "c2"),
+            line(),
+            ends("p", "end_turn", 1),
+        ]);
+        let f = scripted(s);
+        f.set_probe(json!({
+            "stdout": agents_json(json!([
+                {"action": deny, "resource": "*", "effect": "deny"}
+            ]))
+        }));
+        let mut h = f.start(false);
+        prompt(&h, "run it");
+        until(&mut h, is_permission).await;
+        send(&h, SessionCommand::SetAutoMode(true));
+        wait_for_probe_done(&f).await;
+        assert!(!replied(&f, "r1"), "{deny} deny must not auto-answer");
+        assert!(during(&mut h, Duration::from_millis(50)).await.is_empty());
+        respond(&h, "r1", true);
+        let evs = until(&mut h, is_permission).await;
+        assert!(evs.iter().any(is_permission), "{deny}");
+        respond(&h, "r2", true);
+        let evs = until(&mut h, is_turn).await;
+        assert_eq!(turns(&evs), [(false, false)]);
+        shutdown(&mut h).await;
+        for id in ["r1", "r2"] {
+            assert_eq!(f.reply(json!(id))["result"]["outcome"]["optionId"], "once");
+        }
+    }
+}
+
+#[tokio::test]
+async fn turning_auto_on_mid_turn_probes_clean_build_and_auto_allows_main_requests() {
     let mut s = ready();
     s.extend([
         request("session/prompt", "p"),
@@ -863,20 +975,281 @@ async fn turning_auto_on_never_auto_allows_in_an_auto_off_process() {
         ends("p", "end_turn", 1),
     ]);
     let f = scripted(s);
+    f.set_probe(json!({
+        "stdout": agents_json(json!([
+            {"action": "browser", "resource": "*", "effect": "deny"},
+            {"action": "skill", "resource": "*", "effect": "deny"}
+        ]))
+    }));
     let mut h = f.start(false);
     prompt(&h, "run it");
     until(&mut h, is_permission).await;
     send(&h, SessionCommand::SetAutoMode(true));
-    assert!(during(&mut h, Duration::from_millis(200)).await.is_empty());
-    respond(&h, "r1", true);
+    let evs = until(&mut h, is_turn).await;
+    assert!(!evs.iter().any(is_permission));
+    assert_eq!(turns(&evs), [(false, false)]);
+    shutdown(&mut h).await;
+    for id in ["r1", "r2"] {
+        assert_eq!(f.reply(json!(id))["result"]["outcome"]["optionId"], "once");
+    }
+    let runs = f.read("runs.log");
+    assert!(
+        runs.iter()
+            .any(|run| run["argv"] == json!(["debug", "agents", "--standalone"])),
+        "{runs:?}"
+    );
+}
+
+#[tokio::test]
+async fn child_session_permission_requests_keep_asking_after_a_passing_auto_probe() {
+    let mut s = ready();
+    s.extend([
+        request("session/prompt", "p"),
+        asks("r1", "c1"),
+        line(),
+        asks_child("r2", "ses_child:c2"),
+        line(),
+        ends("p", "end_turn", 1),
+    ]);
+    let f = scripted(s);
+    f.set_probe(json!({"stdout": agents_json(json!([]))}));
+    let mut h = f.start(false);
+    prompt(&h, "run it");
+    until(&mut h, is_permission).await;
+    send(&h, SessionCommand::SetAutoMode(true));
     let evs = until(&mut h, is_permission).await;
-    assert!(evs.iter().any(is_permission));
+    assert!(evs.iter().any(is_permission), "child request still asks");
     respond(&h, "r2", true);
     let evs = until(&mut h, is_turn).await;
     assert_eq!(turns(&evs), [(false, false)]);
     shutdown(&mut h).await;
     for id in ["r1", "r2"] {
         assert_eq!(f.reply(json!(id))["result"]["outcome"]["optionId"], "once");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_auto_probe_keeps_asking() {
+    for probe_config in [
+        json!({"stdout": agents_json(json!([])), "exit": 1}),
+        json!({"stdout": "not json"}),
+    ] {
+        let mut s = ready();
+        s.extend([
+            request("session/prompt", "p"),
+            asks("r1", "c1"),
+            line(),
+            asks("r2", "c2"),
+            line(),
+            ends("p", "end_turn", 1),
+        ]);
+        let f = scripted(s);
+        f.set_probe(probe_config);
+        let mut h = f.start(false);
+        prompt(&h, "run it");
+        until(&mut h, is_permission).await;
+        send(&h, SessionCommand::SetAutoMode(true));
+        wait_for_probe_done(&f).await;
+        assert!(!replied(&f, "r1"), "a failed probe must not auto-answer");
+        assert!(during(&mut h, Duration::from_millis(50)).await.is_empty());
+        respond(&h, "r1", true);
+        let evs = until(&mut h, is_permission).await;
+        assert!(evs.iter().any(is_permission));
+        respond(&h, "r2", true);
+        let evs = until(&mut h, is_turn).await;
+        assert_eq!(turns(&evs), [(false, false)]);
+        shutdown(&mut h).await;
+        for id in ["r1", "r2"] {
+            assert_eq!(f.reply(json!(id))["result"]["outcome"]["optionId"], "once");
+        }
+    }
+}
+
+#[tokio::test]
+async fn turning_auto_off_while_the_probe_is_in_flight_discards_its_result() {
+    let mut s = ready();
+    s.extend([
+        request("session/prompt", "p"),
+        asks("r1", "c1"),
+        line(),
+        asks("r2", "c2"),
+        line(),
+        ends("p", "end_turn", 1),
+    ]);
+    let f = scripted(s);
+    f.set_probe(json!({
+        "sleep": 0.4,
+        "stdout": agents_json(json!([]))
+    }));
+    let mut h = f.start(false);
+    prompt(&h, "run it");
+    until(&mut h, is_permission).await;
+    send(&h, SessionCommand::SetAutoMode(true));
+    send(&h, SessionCommand::SetAutoMode(false));
+    respond(&h, "r1", true);
+    let evs = until(&mut h, is_permission).await;
+    assert!(evs.iter().any(is_permission));
+    wait_for_probe_done(&f).await;
+    assert!(
+        !replied(&f, "r2"),
+        "the discarded probe result must not auto-answer r2"
+    );
+    respond(&h, "r2", true);
+    let evs = until(&mut h, is_turn).await;
+    assert_eq!(turns(&evs), [(false, false)]);
+    shutdown(&mut h).await;
+    for id in ["r1", "r2"] {
+        assert_eq!(f.reply(json!(id))["result"]["outcome"]["optionId"], "once");
+    }
+}
+
+#[tokio::test]
+async fn main_session_request_during_safe_probe_is_held_then_allowed() {
+    let mut s = ready();
+    s.extend([
+        request("session/prompt", "p"),
+        asks("r1", "c1"),
+        line(),
+        ends("p", "end_turn", 1),
+    ]);
+    let f = scripted(s);
+    f.set_probe(json!({
+        "sleep": 1.2,
+        "stdout": agents_json(json!([]))
+    }));
+    let mut h = f.start(false);
+    send(&h, SessionCommand::SetAutoMode(true));
+    wait_for_probe_started(&f).await;
+    prompt(&h, "run it");
+    let evs = until(&mut h, is_turn).await;
+    assert!(
+        !evs.iter().any(is_permission),
+        "a request arriving during the probe must stay held"
+    );
+    assert_eq!(turns(&evs), [(false, false)]);
+    shutdown(&mut h).await;
+    assert_eq!(
+        f.reply(json!("r1"))["result"]["outcome"]["optionId"],
+        "once"
+    );
+}
+
+#[tokio::test]
+async fn held_requests_are_shown_in_order_after_an_unsafe_probe() {
+    let mut s = ready();
+    s.extend([
+        request("session/prompt", "p"),
+        asks("r1", "c1"),
+        asks("r2", "c2"),
+        line(),
+        line(),
+        ends("p", "end_turn", 1),
+    ]);
+    let f = scripted(s);
+    f.set_probe(json!({
+        "sleep": 1.2,
+        "stdout": agents_json(json!([
+            {"action": "shell", "resource": "*", "effect": "deny"}
+        ]))
+    }));
+    let mut h = f.start(false);
+    send(&h, SessionCommand::SetAutoMode(true));
+    wait_for_probe_started(&f).await;
+    prompt(&h, "run it");
+    let first = until(&mut h, is_permission).await;
+    assert_eq!(permission_id(&first), Some("r1"));
+    let second = until(&mut h, is_permission).await;
+    assert_eq!(permission_id(&second), Some("r2"));
+    respond(&h, "r1", true);
+    respond(&h, "r2", true);
+    let evs = until(&mut h, is_turn).await;
+    assert_eq!(turns(&evs), [(false, false)]);
+    shutdown(&mut h).await;
+    for id in ["r1", "r2"] {
+        assert_eq!(f.reply(json!(id))["result"]["outcome"]["optionId"], "once");
+    }
+}
+
+#[tokio::test]
+async fn held_requests_are_shown_in_order_after_auto_off_while_probing() {
+    let mut s = ready();
+    s.extend([
+        request("session/prompt", "p"),
+        asks("r1", "c1"),
+        asks("r2", "c2"),
+        line(),
+        line(),
+        ends("p", "end_turn", 1),
+    ]);
+    let f = scripted(s);
+    f.set_probe(json!({
+        "sleep": 1.5,
+        "stdout": agents_json(json!([]))
+    }));
+    let mut h = f.start(false);
+    send(&h, SessionCommand::SetAutoMode(true));
+    wait_for_probe_started(&f).await;
+    prompt(&h, "run it");
+    let evs = during(&mut h, Duration::from_millis(200)).await;
+    assert!(
+        !evs.iter().any(is_permission),
+        "requests are held while probing: {evs:?}"
+    );
+    assert!(!f.dir.path().join("probe.done").exists());
+    send(&h, SessionCommand::SetAutoMode(false));
+    let first = until(&mut h, is_permission).await;
+    assert_eq!(permission_id(&first), Some("r1"));
+    let second = until(&mut h, is_permission).await;
+    assert_eq!(permission_id(&second), Some("r2"));
+    assert!(
+        !f.dir.path().join("probe.done").exists(),
+        "the held requests flush on Auto OFF, not the probe result"
+    );
+    respond(&h, "r1", true);
+    respond(&h, "r2", true);
+    let evs = until(&mut h, is_turn).await;
+    assert_eq!(turns(&evs), [(false, false)]);
+    shutdown(&mut h).await;
+    for id in ["r1", "r2"] {
+        assert_eq!(f.reply(json!(id))["result"]["outcome"]["optionId"], "once");
+    }
+}
+
+#[tokio::test]
+async fn held_requests_are_cancelled_on_interrupt_while_probing() {
+    let mut s = ready();
+    s.extend([
+        request("session/prompt", "p"),
+        asks("r1", "c1"),
+        asks("r2", "c2"),
+        line(),
+        line(),
+        ends("p", "cancelled", 1),
+    ]);
+    let f = scripted(s);
+    f.set_probe(json!({
+        "sleep": 1.5,
+        "stdout": agents_json(json!([]))
+    }));
+    let mut h = f.start(false);
+    send(&h, SessionCommand::SetAutoMode(true));
+    wait_for_probe_started(&f).await;
+    prompt(&h, "run it");
+    let held = during(&mut h, Duration::from_millis(300)).await;
+    assert!(
+        !held.iter().any(is_permission),
+        "requests are held while probing: {held:?}"
+    );
+    send(&h, SessionCommand::Interrupt);
+    let evs = until(&mut h, is_turn).await;
+    assert!(!evs.iter().any(is_permission));
+    assert_eq!(turns(&evs), [(false, true)]);
+    shutdown(&mut h).await;
+    for id in ["r1", "r2"] {
+        assert_eq!(
+            f.reply(json!(id))["result"]["outcome"]["outcome"],
+            "cancelled"
+        );
     }
 }
 

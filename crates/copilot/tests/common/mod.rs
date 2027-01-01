@@ -67,6 +67,7 @@ impl Fake {
     ) -> SessionHandle {
         self.provider
             .spawn(SpawnConfig {
+                shell_wiring: None,
                 cwd: std::env::temp_dir(),
                 model_id: model.into(),
                 effort,

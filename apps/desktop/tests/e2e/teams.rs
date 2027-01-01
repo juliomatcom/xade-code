@@ -536,7 +536,14 @@ fn a_lead_role_routes_the_team() {
             )
         })
     };
-    x.ui.run_ok();
+    x.wait_for("To: is on the Lead", |ui| {
+        ui.get_all_by_label("@fake-model").any(|n| {
+            matches!(
+                n.accesskit_node().toggled(),
+                Some(egui::accesskit::Toggled::True)
+            )
+        })
+    });
     assert!(pill_selected(&x, "fake-model"), "To: is not on the Lead");
     assert!(!pill_selected(&x, "fake-model-2"));
 
@@ -625,7 +632,9 @@ fn a_team_starts_from_a_template() {
     x.ui.get_by_label(en.agents.teams_name_field).click();
     x.settle();
     x.press(Modifiers::COMMAND, Key::A);
+    x.settle();
     x.type_text("Crew");
+    x.settle();
     let builder = (en.agents.teams_duplicate)("fake-model-3");
     x.ui.get_by_label(&builder).click();
     x.settle();
@@ -663,7 +672,14 @@ fn a_team_starts_from_a_template() {
             )
         })
     };
-    x.ui.run_ok();
+    x.wait_for("To: is on the Lead", |ui| {
+        ui.get_all_by_label("@fake-model").any(|n| {
+            matches!(
+                n.accesskit_node().toggled(),
+                Some(egui::accesskit::Toggled::True)
+            )
+        })
+    });
     assert!(pill_selected(&x, "fake-model"), "To: is not on the Lead");
     assert!(!pill_selected(&x, "fake-model-2"));
     x.write_where(en.windows.multi_tab_team, &format!("{STICKY_PROMPT} first"));

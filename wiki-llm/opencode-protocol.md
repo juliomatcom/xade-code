@@ -34,7 +34,8 @@ Verified against opencode 2.4.2 with fixtures in `crates/opencode/fixtures/` (re
 - Auto ON leaves the environment alone, so user `deny` rules stay `deny`, and any request is answered `allow` (e2e: auto_on_never_weakens_a_deny).
 - Not gated by those rules: MCP tools (each is its own action, `<server>_<tool>`), and custom subagents with their own `allow` rules.
 - `xade_computer` and `xade_tools` go in `OPENCODE_CONFIG_CONTENT` `mcp.servers` with `codemode:false` beside user servers; Computer Use adds an `ask` for `xade_computer_computer` when Auto is off, while `xade_tools` (exact tool `xade_tools_xade_check`) has no ask rule. Never through ACP `mcpServers`: those tools are only reachable inside Code Mode scripts, which would store typed text.
-- An Auto OFF process never auto-allows, even after Auto is turned on; the session respawns it once idle (`respawn_on_auto_change`).
+- Turning Auto ON mid-turn in an Auto OFF process probes `opencode debug agents --standalone` with the clean `OPENCODE_CONFIG_CONTENT`; it auto-allows only if `build` has no `deny` whose action is in `ASK_ACTIONS`, is `xade_computer_computer` (with Computer Use), or contains `*`/`?`. Main-session requests arriving during the probe are held until it resolves; an unsafe or failed probe flushes them to ask, and the result is cached for that process.
+- In an Auto OFF process, child-session permission requests keep asking even after a passing probe; the session still respawns the process once idle (`respawn_on_auto_change`).
 
 ## Subagents
 - Child updates arrive under our `sessionId`, marked `update._meta["opencode/child-session"]`; child `toolCallId`s are `<childSession>:<callId>`; a child permission request carries the marker in `toolCall._meta` (subagent).

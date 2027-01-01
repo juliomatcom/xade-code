@@ -11,6 +11,9 @@ VERSION="$(grep -m1 '^version' "$ROOT/apps/desktop/Cargo.toml" | cut -d'"' -f2)"
 echo "Building xade $VERSION (release)..."
 cargo build --release -p xade --manifest-path "$ROOT/Cargo.toml"
 
+echo "Building xade-shell (release)..."
+cargo build --release -p xade-shell-bin --manifest-path "$ROOT/Cargo.toml"
+
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
@@ -31,7 +34,13 @@ echo "Assembling $APP..."
 STAGE="$WORK/Xade.app"
 mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Resources"
 cp "$ROOT/target/release/xade" "$STAGE/Contents/MacOS/xade"
+chmod 755 "$STAGE/Contents/MacOS/xade"
+mkdir -p "$STAGE/Contents/MacOS/shell"
+cp "$ROOT/target/release/xade-shell" "$STAGE/Contents/MacOS/shell/bash"
+chmod 755 "$STAGE/Contents/MacOS/shell/bash"
 cp "$WORK/Xade.icns" "$STAGE/Contents/Resources/Xade.icns"
+cp "$ROOT/LICENSE" "$STAGE/Contents/Resources/LICENSE"
+cp "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/Contents/Resources/THIRD_PARTY_NOTICES.md"
 cat > "$STAGE/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -98,15 +107,18 @@ fi
 # Seal Info.plist and resources; the linker-only signature alone breaks Gatekeeper.
 xattr -cr "$STAGE"
 IDENTITY="${CODESIGN_IDENTITY:--}"
+SHELL_BIN="$STAGE/Contents/MacOS/shell/bash"
 if [ "$IDENTITY" = "-" ]; then
   if [ -f "$STAGE/Contents/MacOS/whisper-cli" ]; then
     codesign --force --sign - "$STAGE/Contents/MacOS/whisper-cli"
   fi
+  codesign --force --sign - "$SHELL_BIN"
   codesign --force --deep --sign - "$STAGE"
 else
   if [ -f "$STAGE/Contents/MacOS/whisper-cli" ]; then
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$STAGE/Contents/MacOS/whisper-cli"
   fi
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$SHELL_BIN"
   codesign --force --deep --options runtime --timestamp --entitlements "$WORK/entitlements.plist" --sign "$IDENTITY" "$STAGE"
 fi
 codesign --verify --deep --strict "$STAGE"

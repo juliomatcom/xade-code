@@ -31,9 +31,12 @@ type Events = UnboundedSender<ProviderEvent>;
 /// Spawns the child and its tasks. Must be called inside a tokio runtime. Nothing is sent to agy
 /// but `initialize` until the first prompt: the conversation is created lazily.
 pub fn spawn_session(binary: &Path, cfg: SpawnConfig) -> Result<SessionHandle, ProviderError> {
-    // The environment is left exactly as it is.
+    // The environment is left as it is, except the shell-proxy wiring when present.
     let mut command = Command::new(binary);
     command.arg("acp");
+    if let Some(wiring) = &cfg.shell_wiring {
+        command.envs(wiring.env_for(xade_core::ProviderId::Antigravity));
+    }
     let mut instructions_delivered = false;
     if let Some(text) = &cfg.instructions {
         let text = if cfg.tools.is_some() {

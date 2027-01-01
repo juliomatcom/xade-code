@@ -1,10 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/acp", "crates/claude", "crates/antigravity", "crates/codex", "crates/opencode", "crates/grok", "crates/copilot", "crates/local", "crates/computer", "crates/remote", "crates/sandbox", "crates/store", "crates/proof", "crates/runtime", "crates/tools", "apps/desktop"]
-exclude = ["patches/smithay-clipboard"]
+members = ["crates/core", "crates/shell-bin", "crates/acp", "crates/claude", "crates/antigravity", "crates/codex", "crates/opencode", "crates/grok", "crates/copilot", "crates/local", "crates/computer", "crates/remote", "crates/sandbox", "crates/store", "crates/proof", "crates/runtime", "crates/tools", "apps/desktop"]
+exclude = ["patches/smithay-clipboard", "patches/brush-core"]
 
 [patch.crates-io]
 smithay-clipboard = { path = "patches/smithay-clipboard" }
+brush-core = { path = "patches/brush-core" }
 
 [workspace.package]
 edition = "2021"

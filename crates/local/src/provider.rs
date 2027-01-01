@@ -827,6 +827,7 @@ mod tests {
 
     fn cfg(model: &str, auto: bool) -> SpawnConfig {
         SpawnConfig {
+            shell_wiring: None,
             cwd: std::env::temp_dir(),
             model_id: model.into(),
             effort: Effort::Default,

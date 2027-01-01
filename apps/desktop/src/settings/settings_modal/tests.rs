@@ -99,11 +99,13 @@ fn reset_puts_a_setting_back_and_the_changed_mark_follows() {
     draft.cfg.local_ai_disabled_tools.push("x".into());
     *draft.text_mut("editor.tab_size") = "8".into();
     draft.cfg.checks_by_default = false;
+    draft.cfg.shell_proxy_enabled = false;
     for s in [
         Setting::SendWhileRunning,
         Setting::DisabledTools,
         Setting::TabSize,
         Setting::ChecksByDefault,
+        Setting::ShellProxyEnabled,
     ] {
         assert!(!draft.same(s, &defaults), "{s:?} changed");
         draft.reset(s, &defaults);

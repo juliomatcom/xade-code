@@ -52,6 +52,9 @@ pub fn spawn_session(
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    if let Some(wiring) = &cfg.shell_wiring {
+        command.envs(wiring.env_for(xade_core::ProviderId::Copilot));
+    }
     for var in APPROVAL_ENV {
         command.env_remove(var);
     }

@@ -1321,6 +1321,9 @@ impl App {
         let _ = self
             .cmd_tx
             .send(ManagerCmd::SetChecksByDefault(next.checks_by_default));
+        let _ = self
+            .cmd_tx
+            .send(ManagerCmd::SetShellProxyEnabled(next.shell_proxy_enabled));
         if let Some(local) = &self.local {
             local.set_disabled_tools(next.local_ai_disabled_tools.clone());
         }

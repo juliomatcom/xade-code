@@ -422,6 +422,9 @@ fn setting(ui: &mut egui::Ui, state: &mut State, s: Setting, act: &mut Act) {
             Setting::ChecksByDefault => {
                 controls::checkbox(ui, &mut draft.cfg.checks_by_default, t.sm_enabled);
             }
+            Setting::ShellProxyEnabled => {
+                controls::checkbox(ui, &mut draft.cfg.shell_proxy_enabled, t.sm_enabled);
+            }
             Setting::Animations3d => {
                 animations_3d_control(ui, &mut draft.cfg.animations_3d);
             }

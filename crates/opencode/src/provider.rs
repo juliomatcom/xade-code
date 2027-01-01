@@ -348,6 +348,7 @@ mod tests {
         assert_eq!(p.delete_session("ses_1"), Err(ProviderError::NotInstalled));
         assert!(matches!(
             p.spawn(SpawnConfig {
+                shell_wiring: None,
                 cwd: ".".into(),
                 model_id: String::new(),
                 effort: Effort::Default,

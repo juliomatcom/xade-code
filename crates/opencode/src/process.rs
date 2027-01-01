@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::time::{sleep_until, timeout, Instant};
+use tokio::sync::oneshot;
+use tokio::time::{sleep, sleep_until, timeout, Instant};
 use tracing::debug;
 use xade_core::computer::SERVER_NAME;
 use xade_core::proc::LeadGroup;
@@ -35,6 +36,8 @@ use xade_acp::rpc::{self, Incoming, RpcError};
 const RECYCLE_WAIT: Duration = Duration::from_millis(500);
 /// How long a turn with no prompt behind it must stay silent to count as over.
 pub const QUIET_PERIOD: Duration = Duration::from_secs(5);
+/// How long the mid-turn `debug agents --standalone` probe may run.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 /// What Auto OFF makes OpenCode ask about. Reading (and `external_directory`, which a fork's
@@ -74,6 +77,7 @@ fn spawn_child(
     binary: &Path,
     cwd: &Path,
     config_env: Option<&str>,
+    shell_wiring: Option<&xade_core::ShellWiring>,
 ) -> Result<Spawned, ProviderError> {
     let mut command = Command::new(binary);
     command
@@ -86,6 +90,9 @@ fn spawn_child(
         .lead_group();
     if let Some(config) = config_env {
         command.env(CONFIG_ENV, config);
+    }
+    if let Some(wiring) = shell_wiring {
+        command.envs(wiring.env_for(xade_core::ProviderId::OpenCode));
     }
     let mut child = {
         let _guard = xade_core::proc::spawn_guard();
@@ -165,6 +172,11 @@ pub fn spawn_session_with_config_and_instructions(
         extra_config = Some(extra);
     }
     let config_env = merge_config_json(existing.as_deref(), extra_config.as_ref(), !cfg.auto_mode)?;
+    let clean_config_env = if cfg.auto_mode {
+        None
+    } else {
+        merge_config_json(existing.as_deref(), extra_config.as_ref(), false)?
+    };
     let instructions_delivered = instruction_path.as_deref().is_some_and(|path| {
         config_env
             .as_deref()
@@ -172,19 +184,30 @@ pub fn spawn_session_with_config_and_instructions(
             .and_then(|v| v.get("instructions")?.as_array().cloned())
             .is_some_and(|list| list.iter().any(|item| item.as_str() == Some(path)))
     });
-    let spawned = spawn_child(binary, &cfg.cwd, config_env.as_deref())?;
+    let spawned = spawn_child(
+        binary,
+        &cfg.cwd,
+        config_env.as_deref(),
+        cfg.shell_wiring.as_ref(),
+    )?;
 
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let (probe_tx, probe_rx) = mpsc::unbounded_channel();
     tokio::spawn(run(
         Agent::new(cfg, quiet, spawned.stdin, ev_tx),
         Process {
             binary: binary.to_path_buf(),
             config_env,
+            clean_config_env,
             child: spawned.child,
             pid: spawned.pid,
             cmd_rx,
             line_rx: spawned.line_rx,
+            probe_tx,
+            probe_rx,
+            probe_cancel: None,
+            probe_task: None,
             stderr_tail: spawned.stderr_tail,
             reader: spawned.reader,
             err_reader: spawned.err_reader,
@@ -378,9 +401,10 @@ fn deep_merge(base: &mut Value, extra: &Value) {
 /// guarded action, at the top level and for each built-in agent. The inline config is merged last
 /// and the last matching rule wins, so only `ask` is ever added (never `allow`). With Auto OFF a
 /// user's `deny` rule for a guarded action therefore becomes an `ask` prompt rather than a silent
-/// block, and this gated process never auto-allows requests even if Auto is toggled on mid-turn
-/// (the idle respawn starts a clean process where user `deny` rules apply again). Anything that
-/// cannot be extended safely is an error, never silently dropped.
+/// block. Turning Auto ON mid-turn probes the clean `build` rules before auto-allowing, so hidden
+/// `deny` rules keep asking; the idle respawn still starts a clean process where user `deny`
+/// rules apply directly. Anything that cannot be extended safely is an error, never silently
+/// dropped.
 fn add_ask_rules(config: &mut Value, actions: &[&str]) -> Result<(), ProviderError> {
     let rules: Vec<Value> = actions
         .iter()
@@ -412,6 +436,35 @@ fn add_ask_rules(config: &mut Value, actions: &[&str]) -> Result<(), ProviderErr
         append(agent)?;
     }
     Ok(())
+}
+
+/// Whether `debug agents --standalone` shows no hidden `deny` on `build` for an action Auto
+/// could auto-allow. Unrelated denies such as `browser` or `skill` do not block.
+fn probe_output_is_safe(stdout: &str, computer_use: bool) -> bool {
+    let Ok(Value::Array(agents)) = serde_json::from_str::<Value>(stdout) else {
+        return false;
+    };
+    let Some(build) = agents
+        .iter()
+        .find(|agent| agent.get("id").and_then(Value::as_str) == Some("build"))
+    else {
+        return false;
+    };
+    let Some(permissions) = build.get("permissions").and_then(Value::as_array) else {
+        return false;
+    };
+    !permissions.iter().any(|rule| {
+        rule.get("effect").and_then(Value::as_str) == Some("deny")
+            && rule
+                .get("action")
+                .and_then(Value::as_str)
+                .is_some_and(|action| {
+                    action.contains('*')
+                        || action.contains('?')
+                        || ASK_ACTIONS.contains(&action)
+                        || (computer_use && action == COMPUTER_ACTION)
+                })
+    })
 }
 
 /// The `effort` option value. `Default` is a value too: a resumed session keeps its last effort.
@@ -466,6 +519,13 @@ enum Pending {
     Steer { text: String, epoch: u64 },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeState {
+    Idle,
+    Probing,
+    Done(bool),
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Handshaking,
@@ -477,6 +537,13 @@ enum Phase {
     Closing,
 }
 
+struct HeldPermission {
+    key: String,
+    id: Value,
+    options: Vec<PermOption>,
+    params: Value,
+}
+
 struct Agent {
     cfg: SpawnConfig,
     stdin: Option<ChildStdin>,
@@ -486,6 +553,10 @@ struct Agent {
     phase: Phase,
     session_id: Option<String>,
     auto: bool,
+    /// The Auto state the user last asked for; a probe result applies only while still true.
+    auto_requested: bool,
+    /// The mid-turn clean-config probe state for an Auto OFF process, cached once per process.
+    probe: ProbeState,
     translator: Translator,
     /// Latest `configOptions` from OpenCode.
     options: Value,
@@ -509,8 +580,10 @@ struct Agent {
     /// Stop was asked since the last prompt was sent: permission requests that still arrive with
     /// no prompt running are cancelled.
     stopped: bool,
-    /// Permission requests shown to the user: key -> (original JSON id, options).
-    permissions: HashMap<String, (Value, Vec<PermOption>)>,
+    /// Permission requests shown to the user: key -> (original JSON id, options, from child).
+    permissions: HashMap<String, (Value, Vec<PermOption>, bool)>,
+    /// Main-session requests held while the Auto probe runs, in arrival order.
+    held_permissions: VecDeque<HeldPermission>,
 
     /// A turn with no prompt behind it is in progress.
     synthetic: bool,
@@ -532,6 +605,8 @@ impl Agent {
     fn new(cfg: SpawnConfig, quiet: Duration, stdin: ChildStdin, events: Events) -> Self {
         Self {
             auto: cfg.auto_mode,
+            auto_requested: cfg.auto_mode,
+            probe: ProbeState::Idle,
             cfg,
             stdin: Some(stdin),
             events,
@@ -551,6 +626,7 @@ impl Agent {
             interrupted: false,
             stopped: false,
             permissions: HashMap::new(),
+            held_permissions: VecDeque::new(),
             synthetic: false,
             saw_subagent: false,
             needs_recycle: false,
@@ -576,8 +652,11 @@ impl Agent {
         self.interrupted = false;
         self.stopped = false;
         self.permissions.clear();
+        self.held_permissions.clear();
         self.end_synthetic();
         self.saw_subagent = false;
+        // `auto`, `auto_requested` and `probe` stay: the recycled child uses the same
+        // `config_env` and `cfg.auto_mode`.
     }
 
     fn has_queued(&self) -> bool {
@@ -666,10 +745,11 @@ impl Agent {
         self.phase = Phase::Closing;
     }
 
-    async fn on_command(&mut self, cmd: SessionCommand) {
+    async fn on_command(&mut self, cmd: SessionCommand) -> bool {
         if self.closing() {
-            return;
+            return false;
         }
+        let mut start_probe = false;
         match cmd {
             SessionCommand::SendPrompt(text) => {
                 if self.phase == Phase::Ready {
@@ -686,28 +766,93 @@ impl Agent {
                 request_id, allow, ..
             } => {
                 // Unknown: already answered or cancelled.
-                if let Some((id, options)) = self.permissions.remove(&request_id) {
+                if let Some((id, options, _)) = self.permissions.remove(&request_id) {
                     self.write(permission_reply(&id, &options, allow, false))
                         .await;
                 }
             }
             SessionCommand::SetAutoMode(on) => {
                 // A process spawned with Auto OFF carries injected `ask` rules that turned user
-                // `deny` rules into prompts: never auto-allow in it. The actor's idle respawn
-                // brings a clean environment where user `deny` rules apply again.
-                if !self.cfg.auto_mode {
-                    return;
-                }
-                self.auto = on;
-                if on {
-                    let pending: Vec<_> = self.permissions.drain().collect();
-                    for (_, (id, options)) in pending {
-                        self.write(permission_reply(&id, &options, true, false))
-                            .await;
+                // `deny` rules into prompts. Auto ON is safe only after a deny-safe probe of the
+                // clean `build` rules; main-session requests then auto-allow, while child-session
+                // requests keep asking. The actor still respawns this process clean once idle.
+                self.auto_requested = on;
+                if !on {
+                    self.auto = false;
+                    self.flush_held_permissions();
+                } else if self.cfg.auto_mode {
+                    self.auto = true;
+                    self.allow_pending(true).await;
+                } else {
+                    match self.probe {
+                        ProbeState::Done(true) => {
+                            self.auto = true;
+                            self.allow_pending(false).await;
+                        }
+                        ProbeState::Done(false) | ProbeState::Probing => {}
+                        ProbeState::Idle => {
+                            self.probe = ProbeState::Probing;
+                            start_probe = true;
+                        }
                     }
                 }
             }
             SessionCommand::Shutdown => {}
+        }
+        start_probe
+    }
+
+    /// Answers every shown permission with `allow` (once), optionally including child sessions.
+    async fn allow_pending(&mut self, include_child: bool) {
+        let keys: Vec<String> = self
+            .permissions
+            .iter()
+            .filter(|(_, (_, _, is_child))| include_child || !*is_child)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            if let Some((id, options, _)) = self.permissions.remove(&key) {
+                self.write(permission_reply(&id, &options, true, false))
+                    .await;
+            }
+        }
+    }
+
+    /// Shows held main-session permission requests to the user in arrival order.
+    fn flush_held_permissions(&mut self) {
+        let held: Vec<HeldPermission> = self.held_permissions.drain(..).collect();
+        for permission in held {
+            let evs = self
+                .translator
+                .on_permission_request(permission.key.clone(), &permission.params);
+            self.permissions
+                .insert(permission.key, (permission.id, permission.options, false));
+            self.emit_turn(evs);
+        }
+    }
+
+    /// Answers held main-session requests with `allow` once.
+    async fn allow_held_permissions(&mut self) {
+        let held: Vec<HeldPermission> = self.held_permissions.drain(..).collect();
+        for permission in held {
+            self.write(permission_reply(
+                &permission.id,
+                &permission.options,
+                true,
+                false,
+            ))
+            .await;
+        }
+    }
+
+    async fn on_probe_result(&mut self, safe: bool) {
+        self.probe = ProbeState::Done(safe);
+        if safe && self.auto_requested && !self.closing() {
+            self.auto = true;
+            self.allow_held_permissions().await;
+            self.allow_pending(false).await;
+        } else if !self.closing() {
+            self.flush_held_permissions();
         }
     }
 
@@ -756,8 +901,13 @@ impl Agent {
 
     async fn cancel_permissions(&mut self) {
         let pending: Vec<_> = self.permissions.drain().collect();
-        for (_, (id, _)) in pending {
+        for (_, (id, _, _)) in pending {
             self.write(rpc::response_ok(&id, cancelled())).await;
+        }
+        let held: Vec<_> = self.held_permissions.drain(..).collect();
+        for permission in held {
+            self.write(rpc::response_ok(&permission.id, cancelled()))
+                .await;
         }
     }
 
@@ -786,6 +936,7 @@ impl Agent {
         // `SessionHandle` alive and resuming the same session on the next prompt.
         if self.synthetic || self.saw_subagent {
             self.permissions.clear();
+            self.held_permissions.clear();
             self.prompt = None;
             self.answer = None;
             self.interrupted = false;
@@ -829,7 +980,7 @@ impl Agent {
         if !clean {
             self.cancel_permissions().await;
         }
-        let waiting = !self.permissions.is_empty() && !chain;
+        let waiting = (!self.permissions.is_empty() || !self.held_permissions.is_empty()) && !chain;
         let last = !chain && !waiting;
         let evs = match result {
             Ok(r) => self.translator.on_prompt_result(&r, last, interrupted),
@@ -856,8 +1007,11 @@ impl Agent {
     /// Restarts the quiet period of a synthetic turn; it does not run while OpenCode waits for
     /// us or a tool is known to be working.
     fn rearm(&mut self) {
-        self.deadline = (self.synthetic && self.permissions.is_empty() && self.running.is_empty())
-            .then(|| Instant::now() + self.quiet);
+        self.deadline = (self.synthetic
+            && self.permissions.is_empty()
+            && self.held_permissions.is_empty()
+            && self.running.is_empty())
+        .then(|| Instant::now() + self.quiet);
     }
 
     fn on_quiet(&mut self) {
@@ -970,11 +1124,10 @@ impl Agent {
         }
         let options = parse_options(params);
         let ours = params.get("sessionId").and_then(Value::as_str) == self.session_id.as_deref();
-        if ours
-            && params
-                .pointer("/toolCall/_meta/opencode~1child-session")
-                .is_some()
-        {
+        let is_child = params
+            .pointer("/toolCall/_meta/opencode~1child-session")
+            .is_some();
+        if ours && is_child {
             self.saw_subagent = true;
         }
         let after_stop = if self.prompt.is_some() {
@@ -985,13 +1138,20 @@ impl Agent {
         if !ours || after_stop {
             // Not ours, or raised after Stop: never shown, and never auto-allowed.
             self.write(rpc::response_ok(&id, cancelled())).await;
-        } else if self.auto {
+        } else if self.auto && (self.cfg.auto_mode || !is_child) {
             self.write(permission_reply(&id, &options, true, false))
                 .await;
+        } else if self.probe == ProbeState::Probing && self.auto_requested && !is_child {
+            self.held_permissions.push_back(HeldPermission {
+                key: rpc::id_key(&id),
+                id,
+                options,
+                params: params.clone(),
+            });
         } else {
             let key = rpc::id_key(&id);
             let evs = self.translator.on_permission_request(key.clone(), params);
-            self.permissions.insert(key, (id, options));
+            self.permissions.insert(key, (id, options, is_child));
             self.emit_turn(evs);
         }
     }
@@ -1158,13 +1318,142 @@ fn is_subagent_update(update: &Value) -> bool {
 
 // ---- task ---------------------------------------------------------------------------------
 
+enum ProbeWait {
+    Exited(bool),
+    Cancelled,
+    TimedOut,
+}
+
+fn probe_command(binary: &Path, cwd: &Path, clean_config_env: Option<&str>) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .args(["debug", "agents", "--standalone"])
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .lead_group()
+        .die_with_parent();
+    if let Some(config) = clean_config_env {
+        command.env(CONFIG_ENV, config);
+    }
+    command
+}
+
+/// Runs `debug agents --standalone` off the command loop and sends its safety result once.
+async fn run_probe(
+    binary: PathBuf,
+    cwd: PathBuf,
+    clean_config_env: Option<String>,
+    computer_use: bool,
+    tx: UnboundedSender<bool>,
+    cancel: oneshot::Receiver<()>,
+) {
+    let mut command = probe_command(&binary, &cwd, clean_config_env.as_deref());
+    let spawned = {
+        let _guard = xade_core::proc::spawn_guard();
+        command.spawn()
+    };
+    let mut child = match spawned {
+        Ok(child) => child,
+        Err(e) => {
+            debug!(error = %e, "opencode debug agents could not start");
+            let _ = tx.send(false);
+            return;
+        }
+    };
+    let pid = child.id();
+    let mut stdout = child.stdout.take();
+    let mut reader = tokio::spawn(async move {
+        let mut text = String::new();
+        if let Some(out) = stdout.as_mut() {
+            let _ = out.read_to_string(&mut text).await;
+        }
+        text
+    });
+    let mut cancel = cancel;
+    let deadline = sleep(PROBE_TIMEOUT);
+    tokio::pin!(deadline);
+    let wait = tokio::select! {
+        status = child.wait() => ProbeWait::Exited(status.is_ok_and(|status| status.success())),
+        _ = &mut cancel => ProbeWait::Cancelled,
+        () = &mut deadline => ProbeWait::TimedOut,
+    };
+    match wait {
+        ProbeWait::Exited(true) => {
+            let text = match timeout(SIGTERM_WAIT, &mut reader).await {
+                Ok(Ok(text)) => text,
+                _ => {
+                    reader.abort();
+                    killpg(pid, true);
+                    let _ = tx.send(false);
+                    return;
+                }
+            };
+            killpg(pid, true);
+            let _ = tx.send(probe_output_is_safe(&text, computer_use));
+        }
+        ProbeWait::Exited(false) => {
+            killpg(pid, true);
+            reader.abort();
+            let _ = tx.send(false);
+        }
+        ProbeWait::TimedOut => {
+            killpg(pid, true);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            reader.abort();
+            let _ = tx.send(false);
+        }
+        ProbeWait::Cancelled => {
+            killpg(pid, true);
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            reader.abort();
+        }
+    }
+}
+
+fn start_probe_task(p: &mut Process, cwd: &Path, computer_use: bool) {
+    let (cancel_tx, cancel_rx) = oneshot::channel();
+    let tx = p.probe_tx.clone();
+    let binary = p.binary.clone();
+    let clean_config_env = p.clean_config_env.clone();
+    let cwd = cwd.to_path_buf();
+    p.probe_cancel = Some(cancel_tx);
+    p.probe_task = Some(tokio::spawn(run_probe(
+        binary,
+        cwd,
+        clean_config_env,
+        computer_use,
+        tx,
+        cancel_rx,
+    )));
+}
+
+async fn stop_probe(p: &mut Process) {
+    if let Some(cancel) = p.probe_cancel.take() {
+        let _ = cancel.send(());
+    }
+    if let Some(task) = p.probe_task.take() {
+        let _ = task.await;
+    }
+}
+
 struct Process {
     binary: PathBuf,
     config_env: Option<String>,
+    /// The clean inline config for the probe (no injected `ask` rules), built in Auto OFF.
+    clean_config_env: Option<String>,
     child: Child,
     pid: Option<u32>,
     cmd_rx: UnboundedReceiver<SessionCommand>,
     line_rx: UnboundedReceiver<String>,
+    probe_tx: UnboundedSender<bool>,
+    probe_rx: UnboundedReceiver<bool>,
+    probe_cancel: Option<oneshot::Sender<()>>,
+    probe_task: Option<tokio::task::JoinHandle<()>>,
     stderr_tail: StderrTail,
     reader: tokio::task::JoinHandle<()>,
     err_reader: tokio::task::JoinHandle<()>,
@@ -1175,6 +1464,7 @@ async fn run(mut agent: Agent, mut p: Process) {
     agent.initialize().await;
     let mut requested = false;
     let mut stdout_open = true;
+    let mut start_probe = false;
     let status = loop {
         if agent.closing() {
             requested = true;
@@ -1197,7 +1487,12 @@ async fn run(mut agent: Agent, mut p: Process) {
                 .session_id
                 .clone()
                 .or_else(|| agent.cfg.resume.clone());
-            match spawn_child(&p.binary, &agent.cfg.cwd, p.config_env.as_deref()) {
+            match spawn_child(
+                &p.binary,
+                &agent.cfg.cwd,
+                p.config_env.as_deref(),
+                agent.cfg.shell_wiring.as_ref(),
+            ) {
                 Ok(next) => {
                     p.child = next.child;
                     p.pid = next.pid;
@@ -1210,6 +1505,7 @@ async fn run(mut agent: Agent, mut p: Process) {
                     agent.initialize().await;
                 }
                 Err(e) => {
+                    stop_probe(&mut p).await;
                     agent.emit(ProviderEvent::Error(format!(
                         "OpenCode could not restart after stop: {e}"
                     )));
@@ -1226,7 +1522,7 @@ async fn run(mut agent: Agent, mut p: Process) {
                     break shutdown(&mut p.child, &mut agent.stdin, p.pid).await;
                 }
                 Some(c) => {
-                    agent.on_command(c).await;
+                    start_probe |= agent.on_command(c).await;
                     agent.rearm();
                 }
             },
@@ -1237,13 +1533,24 @@ async fn run(mut agent: Agent, mut p: Process) {
                 }
                 None => stdout_open = false,
             },
+            probe = p.probe_rx.recv() => {
+                if let Some(safe) = probe {
+                    agent.on_probe_result(safe).await;
+                    agent.rearm();
+                }
+            }
             () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 agent.deadline = None;
                 agent.on_quiet();
             }
             st = p.child.wait() => break st.ok(),
         }
+        if start_probe {
+            start_probe = false;
+            start_probe_task(&mut p, &agent.cfg.cwd, agent.cfg.computer_use.is_some());
+        }
     };
+    stop_probe(&mut p).await;
     agent.stdin = None;
     agent.phase = Phase::Closing;
     // The child is reaped, however it ended: whatever it started in its group must not outlive
@@ -1672,5 +1979,80 @@ mod tests {
                 assert_eq!(guarded_ask, if auto_off { ASK_ACTIONS.len() } else { 0 });
             }
         }
+    }
+
+    #[test]
+    fn probe_allows_unrelated_denies_and_blocks_guarded_ones() {
+        let output = |permissions: Value| {
+            json!([
+                {"id": "explore", "permissions": []},
+                {"id": "build", "permissions": permissions}
+            ])
+            .to_string()
+        };
+        assert!(probe_output_is_safe(
+            &output(json!([
+                {"action": "browser", "resource": "*", "effect": "deny"},
+                {"action": "skill", "resource": "*", "effect": "deny"}
+            ])),
+            false
+        ));
+        assert!(!probe_output_is_safe(
+            &output(json!([{"action": "shell", "resource": "*", "effect": "deny"}])),
+            false
+        ));
+        assert!(!probe_output_is_safe(
+            &output(json!([{"action": "*", "resource": "*", "effect": "deny"}])),
+            false
+        ));
+        for wildcard in ["sh*", "web*", "?"] {
+            assert!(
+                !probe_output_is_safe(
+                    &output(json!([{"action": wildcard, "resource": "*", "effect": "deny"}])),
+                    false
+                ),
+                "{wildcard}"
+            );
+        }
+        let computer = output(json!([
+            {"action": COMPUTER_ACTION, "resource": "*", "effect": "deny"}
+        ]));
+        assert!(probe_output_is_safe(&computer, false));
+        assert!(!probe_output_is_safe(&computer, true));
+        assert!(!probe_output_is_safe(
+            r#"[{"id": "explore", "permissions": []}]"#,
+            false
+        ));
+        assert!(!probe_output_is_safe(
+            r#"[{"id": "build", "permissions": null}]"#,
+            false
+        ));
+        assert!(!probe_output_is_safe("not json", false));
+        assert!(!probe_output_is_safe("[]", false));
+    }
+
+    #[test]
+    fn probe_command_inherits_the_config_unless_a_clean_value_is_given() {
+        use std::ffi::OsStr;
+        let command = probe_command(Path::new("/bin/opencode"), Path::new("/w"), None);
+        assert!(
+            !command
+                .as_std()
+                .get_envs()
+                .any(|(name, _)| name == OsStr::new(CONFIG_ENV)),
+            "None leaves the inherited environment value alone"
+        );
+        let clean = r#"{"permissions":[]}"#;
+        let command = probe_command(Path::new("/bin/opencode"), Path::new("/w"), Some(clean));
+        assert!(command.as_std().get_envs().any(
+            |(name, value)| name == OsStr::new(CONFIG_ENV) && value == Some(OsStr::new(clean))
+        ));
+    }
+
+    #[test]
+    fn stock_debug_agents_fixture_has_no_hidden_deny() {
+        let output = include_str!("../fixtures/debug_agents.json");
+        assert!(probe_output_is_safe(output, false));
+        assert!(probe_output_is_safe(output, true));
     }
 }

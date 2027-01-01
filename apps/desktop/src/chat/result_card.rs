@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use egui::{RichText, TextStyle};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use xade_core::{Message, ProviderId, Role, TurnCheckRun};
+use xade_core::{Message, ProviderId, Role, ShellProxyInactiveReason, TurnCheckRun};
 use xade_proof::{
     parse_checks, starts_with_ci, CheckDir, CheckRow, CheckStatus, ChecksBlock, LastEdit,
 };
@@ -41,6 +41,8 @@ pub struct TurnResultData {
     pub background: bool,
     /// Valid reported rows cut by the parser cap.
     pub checks_cut: usize,
+    /// Why this session's shell wrapper is inactive, when it is. Shown on checks cards.
+    pub shell_proxy_inactive: Option<ShellProxyInactiveReason>,
     /// The model marked the turn with the `view` marker (and no check lines).
     pub view: bool,
     /// The model marked the turn with the `off` marker.
@@ -286,12 +288,14 @@ struct CachedCard {
 pub struct ResultCardCache {
     cards: HashMap<CardKey, CachedCard>,
     latest_merged: Option<(MergedKey, xade_proof::CheckState, TurnResultData)>,
+    shell_proxy_inactive: Option<ShellProxyInactiveReason>,
 }
 
 static EMPTY: TurnResultData = TurnResultData {
     checks: Vec::new(),
     background: false,
     checks_cut: 0,
+    shell_proxy_inactive: None,
     view: false,
     checks_off: false,
     reported: false,
@@ -306,6 +310,20 @@ impl ResultCardCache {
     #[cfg(test)]
     pub(crate) fn cached_len(&self) -> usize {
         self.cards.len()
+    }
+
+    /// Updates the session's shell-wrapper status on every cached card.
+    pub fn set_shell_proxy_inactive(&mut self, reason: Option<ShellProxyInactiveReason>) {
+        if self.shell_proxy_inactive == reason {
+            return;
+        }
+        self.shell_proxy_inactive = reason;
+        for entry in self.cards.values_mut() {
+            entry.data.shell_proxy_inactive = reason;
+        }
+        if let Some((_, _, data)) = &mut self.latest_merged {
+            data.shell_proxy_inactive = reason;
+        }
     }
 
     /// The result data of a finished `turn`, computed once and advancing `state` through the
@@ -330,8 +348,9 @@ impl ResultCardCache {
         if !reusable {
             let state_before = state.clone();
             let mut state_after = state.clone();
-            let data =
+            let mut data =
                 extract_with_state(turn, &mut state_after, cwd, provider, running, turn_check);
+            data.shell_proxy_inactive = self.shell_proxy_inactive;
             self.cards.insert(
                 key.clone(),
                 CachedCard {
@@ -415,6 +434,7 @@ impl ResultCardCache {
                 .get(&key)
                 .map(|entry| entry.data.clone())
                 .unwrap_or_default();
+            merged.shell_proxy_inactive = self.shell_proxy_inactive;
             let mut later_state = state_after.clone();
             xade_proof::apply_later_turns(
                 &mut merged.checks,
@@ -717,6 +737,7 @@ fn extract_with_state(
         checks: summary.checks,
         background: summary.background,
         checks_cut: summary.checks_cut,
+        shell_proxy_inactive: None,
         view: summary.view,
         checks_off: summary.checks_off,
         reported: summary.reported,
@@ -1759,8 +1780,14 @@ fn closed_row_width(ui: &egui::Ui, view: &CardView<'_>) -> f32 {
     } else {
         0.0
     };
+    let shell_info_width = if view.data.shell_proxy_inactive.is_some() {
+        SHELL_INFO_ICON + SHELL_INFO_GAP
+    } else {
+        0.0
+    };
     (closed_items_width(ui, &items)
         + folder_width
+        + shell_info_width
         + changes_summary::CARD_GAP
         + (wide.right() - right.left_edge)
         + 2.0 * changes_summary::CARD_ROW_PAD)
@@ -1848,6 +1875,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     let mut checks_off_rect = None;
     let mut scroll_bar_rect = None;
     let mut run_all_rect = None;
+    let mut shell_info_rect = None;
     if view.data.checks.is_empty() {
         if off {
             let width = CHECK_DOT + CHECK_DOT_GAP + text_width(ui, t.checks_off, &body_font(ui));
@@ -1909,6 +1937,24 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         let running_all = view.current && view.run_all;
         let button = running_all || !requests.is_empty();
         let mut items_rect = left_rect;
+        if let Some(reason) = view.data.shell_proxy_inactive {
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(
+                    left_rect.left(),
+                    row_rect.center().y - SHELL_INFO_ICON / 2.0,
+                ),
+                egui::Vec2::splat(SHELL_INFO_ICON),
+            );
+            paint_shell_proxy_info(
+                ui,
+                rect,
+                egui::Id::unique(("result_shell_info", view.id)),
+                reason,
+            );
+            shell_info_rect = Some(rect);
+            let shift = (SHELL_INFO_ICON + SHELL_INFO_GAP).min(items_rect.width());
+            items_rect.min.x += shift;
+        }
         if button {
             let room = items_rect.max.x - checks::RUN_BUTTON_SIZE - changes_summary::CARD_GAP;
             items_rect.max.x = room.max(items_rect.min.x);
@@ -2003,6 +2049,7 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
     });
     let over_other = pointer.is_some_and(|pos| {
         checks_off_rect.is_some_and(|r| r.contains(pos))
+            || shell_info_rect.is_some_and(|r| r.contains(pos))
             || layout.review.is_some_and(|r| r.contains(pos))
             || layout.arrow.contains(pos)
             || run_all_rect.is_some_and(|r| r.contains(pos))
@@ -2062,6 +2109,10 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
         .has_checks()
         .then(|| footer_folders(&view.data.checks))
         .flatten();
+    let shell_info = view
+        .data
+        .shell_proxy_inactive
+        .filter(|_| view.mode.has_checks() && !view.data.checks.is_empty());
     let has_footer = folders.is_some() || triggered_by.is_some() || last_updated.is_some();
     if progress > 0.0 && (has_checks || has_files || has_error || has_footer) {
         let show_all = changes_summary::shows_all(ui.ctx(), view.id);
@@ -2166,12 +2217,19 @@ fn show_full_content(ui: &mut egui::Ui, view: &CardView<'_>, open: &mut bool) ->
                         created_at,
                         folders.as_ref(),
                         view.cwd,
+                        shell_info.filter(|_| last_updated.is_none()),
                     );
                 } else if let Some(folders) = &folders {
-                    folder_row(ui, view.id, folders, view.cwd);
+                    folder_row(
+                        ui,
+                        view.id,
+                        folders,
+                        view.cwd,
+                        shell_info.filter(|_| last_updated.is_none()),
+                    );
                 }
                 if let Some(at) = last_updated {
-                    last_updated_row(ui, view.id, at);
+                    last_updated_row(ui, view.id, at, shell_info);
                 }
             }
         });
@@ -2518,11 +2576,34 @@ fn paint_folder_span(
     let _ = response.on_hover_text(tooltip);
 }
 
-fn folder_row(ui: &mut egui::Ui, id: Uuid, folders: &FooterFolders, cwd: &Path) {
+fn folder_row(
+    ui: &mut egui::Ui,
+    id: Uuid,
+    folders: &FooterFolders,
+    cwd: &Path,
+    shell_info: Option<ShellProxyInactiveReason>,
+) {
     let width = ui.available_width().max(1.0);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(width, CHECK_DIR_HEIGHT), egui::Sense::hover());
-    paint_folder_span(ui, id, rect, folders, cwd);
+    let mut folder_rect = rect;
+    if let Some(reason) = shell_info {
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                rect.right() - SHELL_INFO_ICON,
+                rect.center().y - SHELL_INFO_ICON / 2.0,
+            ),
+            egui::Vec2::splat(SHELL_INFO_ICON),
+        );
+        paint_shell_proxy_info(
+            ui,
+            icon_rect,
+            egui::Id::unique(("folder_shell_info", id)),
+            reason,
+        );
+        folder_rect.max.x = (icon_rect.left() - SHELL_INFO_GAP).max(rect.left());
+    }
+    paint_folder_span(ui, id, folder_rect, folders, cwd);
 }
 
 /// The provider's CLI display name, as its provider implementation reports it.
@@ -2549,6 +2630,38 @@ fn drawer_divider(ui: &mut egui::Ui) {
     ui.add_space(CHECKS_FILES_DIVIDER);
 }
 
+/// Subtle info badge beside check counts when the shell wrapper is inactive, and in the footer.
+const SHELL_INFO_ICON: f32 = 14.0;
+const SHELL_INFO_GAP: f32 = 6.0;
+
+fn shell_proxy_tip(reason: ShellProxyInactiveReason) -> &'static str {
+    let t = &crate::i18n::t().chat;
+    match reason {
+        ShellProxyInactiveReason::UnsupportedProvider => {
+            t.checks_shell_wrapper_unsupported_provider
+        }
+        ShellProxyInactiveReason::UnsupportedShell => t.checks_shell_wrapper_unsupported_shell,
+        ShellProxyInactiveReason::UnsupportedPlatform => {
+            t.checks_shell_wrapper_unsupported_platform
+        }
+        ShellProxyInactiveReason::Unavailable => t.checks_shell_wrapper_probe_failed,
+        ShellProxyInactiveReason::Disabled => t.checks_shell_wrapper_disabled,
+    }
+}
+
+fn paint_shell_proxy_info(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: egui::Id,
+    reason: ShellProxyInactiveReason,
+) {
+    let tip = shell_proxy_tip(reason);
+    controls::paint_centered_glyph(ui, rect, icons::ABOUT, SHELL_INFO_ICON, theme::text_muted());
+    let response = ui.interact(rect, id, egui::Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, tip));
+    let _ = response.on_hover_text(tip);
+}
+
 /// The last drawer row: the CLI's 14 px mark, the model that ran the checks, optional inline
 /// folder and branch, and the turn's completion clock right-aligned (with the full date on hover).
 #[allow(clippy::too_many_arguments)]
@@ -2560,6 +2673,7 @@ fn triggered_by_row(
     created_at: OffsetDateTime,
     folders: Option<&FooterFolders>,
     cwd: &Path,
+    shell_info: Option<ShellProxyInactiveReason>,
 ) {
     let width = ui.available_width().max(1.0);
     let (rect, _) =
@@ -2620,12 +2734,28 @@ fn triggered_by_row(
     } else {
         rect.right()
     };
+    let mut label_right = (time_left - 6.0).max(rect.left());
+    if let Some(reason) = shell_info {
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                (label_right - SHELL_INFO_ICON).max(rect.left()),
+                rect.center().y - SHELL_INFO_ICON / 2.0,
+            ),
+            egui::Vec2::splat(SHELL_INFO_ICON),
+        );
+        paint_shell_proxy_info(
+            ui,
+            icon_rect,
+            egui::Id::unique(("triggered_by_shell_info", id)),
+            reason,
+        );
+        label_right = (icon_rect.left() - SHELL_INFO_GAP).max(rect.left());
+    }
     let text_x = if has_icon {
         icon_rect.right() + 5.0
     } else {
         rect.left()
     };
-    let label_right = (time_left - 6.0).max(rect.left());
     let avail = (label_right - text_x).max(1.0);
     let label_max_w = if folders.is_some() {
         let natural_w = ui
@@ -2700,7 +2830,12 @@ fn triggered_by_row(
 
 /// The second drawer footer line: when a local rerun last updated the checks, right-aligned
 /// under the date above (with the full date on hover).
-fn last_updated_row(ui: &mut egui::Ui, id: Uuid, at: OffsetDateTime) {
+fn last_updated_row(
+    ui: &mut egui::Ui,
+    id: Uuid,
+    at: OffsetDateTime,
+    shell_info: Option<ShellProxyInactiveReason>,
+) {
     let width = ui.available_width().max(1.0);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(width, LAST_UPDATED_HEIGHT), egui::Sense::hover());
@@ -2727,6 +2862,21 @@ fn last_updated_row(ui: &mut egui::Ui, id: Uuid, at: OffsetDateTime) {
         galley,
         muted,
     );
+    if let Some(reason) = shell_info {
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(
+                (x - SHELL_INFO_GAP - SHELL_INFO_ICON).max(rect.left()),
+                rect.center().y - SHELL_INFO_ICON / 2.0,
+            ),
+            egui::Vec2::splat(SHELL_INFO_ICON),
+        );
+        paint_shell_proxy_info(
+            ui,
+            icon_rect,
+            egui::Id::unique(("last_updated_shell_info", id)),
+            reason,
+        );
+    }
     let updated_rect =
         egui::Rect::from_min_max(egui::pos2(x.max(rect.left()), rect.top()), rect.max);
     let response = ui.interact(
@@ -3173,6 +3323,7 @@ mod tests {
             is_error: !ok,
             output: output.into(),
             cut: false,
+            shell_run: None,
         }
     }
 
@@ -7176,6 +7327,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cached_cards_follow_shell_proxy_status_both_ways() {
+        let turn = vec![
+            msg(Role::User, "run tests", None, None),
+            msg(Role::Assistant, "done", None, None),
+        ];
+        let mut cache = ResultCardCache::default();
+        let status = |cache: &mut ResultCardCache| {
+            cache
+                .get(
+                    &turn,
+                    &mut xade_proof::CheckState::default(),
+                    Path::new("/tmp"),
+                    ProviderId::Claude,
+                    &HashSet::new(),
+                    None,
+                )
+                .shell_proxy_inactive
+        };
+        assert_eq!(status(&mut cache), None);
+        let reason = ShellProxyInactiveReason::UnsupportedProvider;
+        cache.set_shell_proxy_inactive(Some(reason));
+        assert_eq!(status(&mut cache), Some(reason));
+        cache.set_shell_proxy_inactive(None);
+        assert_eq!(status(&mut cache), None);
+    }
+
     struct ErrorCardState {
         data: TurnResultData,
         error: Option<crate::app::local_check::LocalCheckError>,
@@ -8734,6 +8912,116 @@ mod tests {
                 .iter()
                 .any(|t| t.contains("tmp") && t.contains("main")),
             "{texts:?}"
+        );
+    }
+
+    struct ShellInfoState {
+        data: TurnResultData,
+        media: MediaCache,
+    }
+
+    fn shell_info_harness(
+        data: TurnResultData,
+        expanded: bool,
+        triggered_by: bool,
+    ) -> egui_kittest::Harness<'static, ShellInfoState> {
+        use egui_kittest::kittest::Queryable;
+        let state = ShellInfoState {
+            data,
+            media: MediaCache::default(),
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size([760.0, 600.0])
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                move |ui, state: &mut ShellInfoState| {
+                    let _ = show(
+                        ui,
+                        &state.media,
+                        CardView {
+                            id: Uuid::nil(),
+                            data: &state.data,
+                            cwd: Path::new("/tmp"),
+                            workspace_last_edit: None,
+                            app_started_at: OffsetDateTime::UNIX_EPOCH,
+                            files: &[],
+                            source: Source::Edits,
+                            reviewers: &[],
+                            review: ReviewState::Idle,
+                            owner: ShaderOwner::None,
+                            mode: CardMode::Full,
+                            checks_enabled: true,
+                            current: true,
+                            busy: false,
+                            checks_loading: false,
+                            running_checks: &[],
+                            local_check_name: None,
+                            run_all: false,
+                            local_check_error: None,
+                            can_ask_agent: true,
+                            triggered_by: triggered_by.then_some((
+                                ProviderId::Claude,
+                                "opus-4",
+                                OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_000),
+                            )),
+                        },
+                    );
+                },
+                state,
+            );
+        h.run_steps(5);
+        if expanded && !changes_summary::is_expanded(&h.ctx, Uuid::nil()) {
+            h.get_by_label(crate::i18n::EN.chat.result_show_checks_files)
+                .click();
+            h.run_steps(5);
+        }
+        h
+    }
+
+    #[test]
+    fn shell_wrapper_info_icon_shows_only_when_inactive_and_checks_exist() {
+        use egui_kittest::kittest::Queryable;
+        let tip = crate::i18n::EN
+            .chat
+            .checks_shell_wrapper_unsupported_provider;
+        let check_data = |reason: Option<ShellProxyInactiveReason>| TurnResultData {
+            checks: vec![run_row(CheckStatus::Passed, "tests", "cargo test")],
+            shell_proxy_inactive: reason,
+            ..TurnResultData::default()
+        };
+        let inactive = ShellProxyInactiveReason::UnsupportedProvider;
+        let collapsed_inactive = shell_info_harness(check_data(Some(inactive)), false, true);
+        assert_eq!(collapsed_inactive.query_all_by_label(tip).count(), 1);
+        let collapsed_active = shell_info_harness(check_data(None), false, true);
+        assert_eq!(collapsed_active.query_all_by_label(tip).count(), 0);
+        let collapsed_no_checks = shell_info_harness(
+            TurnResultData {
+                shell_proxy_inactive: Some(inactive),
+                ..TurnResultData::default()
+            },
+            false,
+            true,
+        );
+        assert_eq!(collapsed_no_checks.query_all_by_label(tip).count(), 0);
+
+        // Expanded: one icon on the summary row and one on the last footer row.
+        let expanded_inactive = shell_info_harness(check_data(Some(inactive)), true, true);
+        assert_eq!(expanded_inactive.query_all_by_label(tip).count(), 2);
+        let expanded_active = shell_info_harness(check_data(None), true, true);
+        assert_eq!(expanded_active.query_all_by_label(tip).count(), 0);
+
+        // With no other footer content, no standalone footer icon is drawn: the summary icon stays.
+        let expanded_summary_only = shell_info_harness(check_data(Some(inactive)), true, false);
+        assert_eq!(expanded_summary_only.query_all_by_label(tip).count(), 1);
+        assert_eq!(
+            shell_proxy_tip(ShellProxyInactiveReason::Disabled),
+            crate::i18n::EN.chat.checks_shell_wrapper_disabled
+        );
+        assert_eq!(
+            shell_proxy_tip(ShellProxyInactiveReason::UnsupportedProvider),
+            crate::i18n::EN
+                .chat
+                .checks_shell_wrapper_unsupported_provider
         );
     }
 }

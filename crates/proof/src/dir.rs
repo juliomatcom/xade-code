@@ -9,10 +9,9 @@ use time::OffsetDateTime;
 use xade_core::{Message, ProviderId, Role};
 
 use crate::detect::segment_check;
+use crate::parser;
 use crate::resolve::is_neutral_step;
-use crate::shell::{
-    call_command, is_command_segment, is_shell_tool, matching_tokens, split_segments,
-};
+use crate::shell::{call_command, is_command_tokens, is_shell_tool};
 
 /// Where a check command ran, or that its folder could not be resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,100 +127,32 @@ pub(crate) struct Segment {
     pub depth: SegmentDepth,
 }
 
-/// Scans `raw` updating `depth` and returning the nesting at the command position and at the end.
-pub(crate) fn scan_segment_depth(raw: &str, depth: &mut i32) -> SegmentDepth {
-    let start = *depth;
-    let mut exec = None;
-    let mut subst = 0i32;
-    let mut quote: Option<char> = None;
-    let mut chars = raw.chars().peekable();
-    let mut prev = '\0';
-    while let Some(c) = chars.next() {
-        if let Some(q) = quote {
-            if q == '"' && c == '\\' {
-                let _ = chars.next();
-            } else if c == q {
-                quote = None;
-            }
-            prev = c;
-            continue;
-        }
-        match c {
-            '\'' | '"' => {
-                if exec.is_none() {
-                    exec = Some(*depth);
-                }
-                quote = Some(c);
-            }
-            '\\' => {
-                if exec.is_none() {
-                    exec = Some(*depth);
-                }
-                let _ = chars.next();
-            }
-            '(' => {
-                if prev == '$' {
-                    subst += 1;
-                } else {
-                    *depth += 1;
-                }
-            }
-            ')' => {
-                if subst > 0 {
-                    subst -= 1;
-                } else {
-                    *depth = (*depth - 1).max(0);
-                }
-            }
-            c if c.is_whitespace() => {}
-            _ => {
-                if exec.is_none() {
-                    exec = Some(*depth);
-                }
-            }
-        }
-        prev = c;
-    }
-    SegmentDepth {
-        start,
-        exec: exec.unwrap_or(start),
-        end: *depth,
-    }
+fn segments_from_parsed(parsed: parser::ParsedCommand, filter_commands: bool) -> Vec<Segment> {
+    parsed
+        .segments
+        .into_iter()
+        .filter(|segment| {
+            !segment.tokens.is_empty() && (!filter_commands || is_command_tokens(&segment.tokens))
+        })
+        .map(|segment| Segment {
+            tokens: segment.tokens,
+            depth: SegmentDepth {
+                start: segment.depth,
+                exec: segment.depth,
+                end: segment.depth,
+            },
+        })
+        .collect()
 }
 
 /// Parsed command segments filtered exactly like observed shell segments, so reported commands
 /// match observed ones even when they share prose/status steps such as `git fetch`.
 pub(crate) fn parsed_segments_filtered(command: &str) -> Vec<Segment> {
-    let mut depth = 0i32;
-    let mut out = Vec::new();
-    for raw in split_segments(command) {
-        let seg_depth = scan_segment_depth(raw, &mut depth);
-        let tokens = matching_tokens(raw);
-        if tokens.is_empty() || !is_command_segment(raw) {
-            continue;
-        }
-        out.push(Segment {
-            tokens,
-            depth: seg_depth,
-        });
-    }
-    out
+    segments_from_parsed(parser::parse_command_or_fallback(command), true)
 }
 
 pub(crate) fn parsed_segments_detailed(command: &str) -> Vec<Segment> {
-    let mut depth = 0i32;
-    let mut out = Vec::new();
-    for raw in split_segments(command) {
-        let seg_depth = scan_segment_depth(raw, &mut depth);
-        let tokens = matching_tokens(raw);
-        if !tokens.is_empty() {
-            out.push(Segment {
-                tokens,
-                depth: seg_depth,
-            });
-        }
-    }
-    out
+    segments_from_parsed(parser::parse_command_or_fallback(command), false)
 }
 
 fn segments_from_parts(tokens: &[Vec<String>], depths: &[SegmentDepth]) -> Vec<Segment> {
