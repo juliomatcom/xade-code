@@ -91,6 +91,16 @@ function cardsAfter(
   );
 }
 
+/// Messages on their way to the desktop.
+function Pending({ texts }: { texts?: string[] }) {
+  return texts?.map((text, i) => (
+    <div key={i} className="msg user pending">
+      <p className="plain">{text}</p>
+      <span className="spinner small-spinner" aria-hidden="true" />
+    </div>
+  ));
+}
+
 function Transcript({
   thread,
   sessionId,
@@ -98,7 +108,9 @@ function Transcript({
   provider,
   staleBefore,
   filesBefore,
+  pending,
 }: {
+  pending?: string[];
   thread: Thread;
   sessionId: string;
   showSender: boolean;
@@ -181,6 +193,7 @@ function Transcript({
           <Markdown text={thread.liveText} />
         </div>
       )}
+      <Pending texts={pending} />
       <WorkingLines key={sessionId} lines={line ? [{ ...line, id: sessionId, provider }] : []} />
     </>
   );
@@ -238,9 +251,10 @@ export function ChatView(props: {
   const teamCardIds = useMemo(() => (isMulti ? teamCardMessageIds(opened) : new Set<string>()), [isMulti, opened]);
   const live = isMulti ? liveMembers(opened) : [];
   const blank =
-    isMulti && activeTab === "team"
+    !opened.pending?.length &&
+    (isMulti && activeTab === "team"
       ? opened.teamMessages.length === 0 && !opened.teamHasOlder && memberIds.length > 0 && memberIds.every((id) => isBlank(opened.members[id].thread))
-      : isBlank(thread);
+      : isBlank(thread));
 
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -485,6 +499,7 @@ export function ChatView(props: {
                 <Markdown text={m.text} />
               </div>
             ))}
+            <Pending texts={opened.pending} />
             <WorkingLines
               linger
               lines={memberIds.flatMap((id) => {
@@ -496,6 +511,7 @@ export function ChatView(props: {
         ) : (
           <Transcript
             thread={thread}
+            pending={opened.pending}
             sessionId={isMulti ? activeTab : opened.id}
             showSender={false}
             provider={isMulti ? providerOf(activeTab) : soloProvider}

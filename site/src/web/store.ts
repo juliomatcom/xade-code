@@ -57,6 +57,8 @@ export interface Opened {
   teamHasOlder: boolean;
   /// A `load_older` is in flight.
   loadingOlder: boolean;
+  /// Texts sent from this page that the desktop has not echoed back yet.
+  pending?: string[];
   error: string | null;
   /// Unix milliseconds before which passing checks are out of date.
   staleBefore?: number | null;
@@ -133,7 +135,36 @@ function applyToThread(t: Thread, e: RemoteDelta): Thread {
   }
 }
 
+/// Whether to subscribe to the open chat again. The desktop lists a chat only once it has a message,
+/// so one never listed is a new chat still there, not a gone one.
+export function stillThere(items: { id: string; kind: SessionKind }[], target: { id: string; kind: SessionKind }, listed: Set<string>): boolean {
+  return items.some((s) => s.id === target.id && s.kind === target.kind) || !listed.has(target.id);
+}
+
+/// Shows `text` at once: the desktop echoes it only after the CLI is up, which takes seconds.
+export function addPending(o: Opened, text: string): Opened {
+  return { ...o, error: null, pending: [...(o.pending ?? []), text] };
+}
+
+/// The oldest sent text gives way to the echo that just arrived, matched by order: the desktop
+/// assigns its own ids and may rewrite the text. A refusal drops them all.
+function settlePending(o: Opened, e: RemoteDelta): string[] | undefined {
+  if (!o.pending?.length) return o.pending;
+  if (e.type === "error") return [];
+  const echoed =
+    o.kind === "single"
+      ? e.type === "message_added" && e.message.role === "user" && !o.thread.messages.some((m) => m.id === e.message.id)
+      : e.type === "team_message_added" && !e.message.sender_handle && !o.teamMessages.some((m) => m.id === e.message.id);
+  return echoed ? o.pending.slice(1) : o.pending;
+}
+
 export function applyEvent(o: Opened, e: RemoteDelta): Opened {
+  const pending = settlePending(o, e);
+  const next = applyDelta(o, e);
+  return pending === o.pending ? next : { ...next, pending };
+}
+
+function applyDelta(o: Opened, e: RemoteDelta): Opened {
   switch (e.type) {
     case "team_message_added":
       return o.teamMessages.some((m) => m.id === e.message.id)

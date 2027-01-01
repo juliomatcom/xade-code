@@ -2,12 +2,19 @@
 
 ## 0.76.1 - 2027-01-01
 
+### New ✨
+- **A light theme on the phone**: the page now follows your phone's light or dark setting, and you can pick Light or Dark in the page menu, for example to read outdoors.
+
 ### Improvements 🙌
 - **A new chat on the phone is no longer a blank page**: it greets you with the icon of the CLI you are talking to, or of every teammate with its role, like the desktop does.
 - **More room for the chat on the phone**: the top bar and the team tabs are a little shorter, and messages fade out smoothly at the top and bottom of the chat instead of being cut off.
+- **Less text fades away on the phone**: the fade at the top and bottom of the chat is much shorter.
+- **A cleaner phone menu**: the home item no longer has an icon that loaded late.
 
 ### Bug Fixes 🐛
 - **The start buttons no longer look pressed**: the solo and team buttons in the top bar are now plain buttons of their own, instead of looking like switches that are turned on.
+- **A new chat on the phone keeps updating**: switching away and back before your first message no longer leaves it stuck, with your message and the reply only showing after reopening it.
+- **Your message shows as soon as you send it from the phone**: it no longer takes seconds to appear while the CLI starts.
 
 ## 0.76.0 - 2027-01-01
 

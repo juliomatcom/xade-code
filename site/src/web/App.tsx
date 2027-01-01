@@ -18,7 +18,8 @@ import type { Start } from "./NewChat.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { WaveGrid } from "./WaveGrid.tsx";
 import { AutoButton } from "./AutoButton.tsx";
-import { initialState, reduce } from "./store.ts";
+import { loadTheme, saveTheme, THEMES } from "./theme.ts";
+import { addPending, initialState, reduce, stillThere } from "./store.ts";
 import { Uploads } from "./upload.ts";
 import { VoiceJobs, voiceMode } from "./voice.ts";
 import { hearHostAddrs, postAnswer, postAnswerRetrying, tokenFromHex } from "./worker.ts";
@@ -108,17 +109,20 @@ export default function App() {
   // The live link went quiet or the phone went offline: shown as "Reconnecting" until traffic is back.
   const [linkStale, setLinkStale] = useState(false);
   const [state, dispatch] = useReducer(
-    (s: State, a: HostMsg | { type: "clear_notice" } | { type: "clear_opened" } | { type: "loading_older" }): State =>
+    (s: State, a: HostMsg | { type: "clear_notice" } | { type: "clear_opened" } | { type: "loading_older" } | { type: "sent"; id: string; text: string }): State =>
       a.type === "clear_notice"
         ? { ...s, notice: null }
         : a.type === "clear_opened"
           ? { ...s, opened: null }
           : a.type === "loading_older"
             ? { ...s, opened: s.opened && { ...s.opened, loadingOlder: true } }
-            : reduce(s, a),
+            : a.type === "sent"
+              ? { ...s, opened: s.opened?.id === a.id ? addPending(s.opened, a.text) : s.opened }
+              : reduce(s, a),
     initialState as State,
   );
   const [menu, setMenu] = useState(false);
+  const [theme, setTheme] = useState(loadTheme);
   const [collapsed, setCollapsed] = useState(false);
   const [more, setMore] = useState(false);
   // The session just asked for, until its snapshot arrives.
@@ -183,7 +187,11 @@ export default function App() {
   const send = useCallback((m: ClientMsg) => {
     if (!link.current) console.warn("remote: no link");
     link.current?.send(m);
+    if (m.type === "send" && link.current) dispatch({ type: "sent", id: m.id, text: m.text });
   }, []);
+
+  /// Chats seen in a `sessions` list since the page loaded.
+  const listedRef = useRef(new Set<string>());
 
   /// A `hello` on a link that resumed in place (the desktop kept the paused connection) clears the
   /// desktop's subscription like a new link does, so the open chat is re-subscribed from the
@@ -193,7 +201,7 @@ export default function App() {
     if (m.type === "sessions" && pendingResubscribeRef.current) {
       const target = pendingResubscribeRef.current;
       pendingResubscribeRef.current = null;
-      if (m.items.some((s) => s.id === target.id && s.kind === target.kind)) {
+      if (stillThere(m.items, target, listedRef.current)) {
         link.current?.send({ type: "subscribe", id: target.id, kind: target.kind });
         setPicked(target.id);
         setStalled(false);
@@ -201,6 +209,7 @@ export default function App() {
         setPicked(null);
       }
     }
+    if (m.type === "sessions") for (const s of m.items) listedRef.current.add(s.id);
   }, []);
 
   const startReconnect = useCallback((saved: SavedSession) => {
@@ -766,6 +775,24 @@ export default function App() {
                 {chat && state.protocol >= 3 && (
                   <button role="menuitem" onClick={closeSession}>{t("close_session")}</button>
                 )}
+                <div className="theme-pick" role="group" aria-label={t("theme_label")}>
+                  <span className="muted small">{t("theme_label")}</span>
+                  <div>
+                    {THEMES.map((x) => (
+                      <button
+                        key={x}
+                        role="menuitemradio"
+                        aria-checked={theme === x}
+                        onClick={() => {
+                          saveTheme(x);
+                          setTheme(x);
+                        }}
+                      >
+                        {t(`theme_${x}`)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <a
                   role="menuitem"
                   href={href("/")}
@@ -774,7 +801,6 @@ export default function App() {
                     setMore(false);
                   }}
                 >
-                  <img src="/favicon.svg" width={18} height={18} alt="" aria-hidden="true" />
                   {t("menu_home")}
                 </a>
                 {connected && (

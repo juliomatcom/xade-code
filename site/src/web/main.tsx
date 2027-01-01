@@ -5,5 +5,8 @@ import { mount } from "../i18n/mount";
 import App from "./App.tsx";
 import "../index.css";
 import "./styles.css";
+import { startTheme } from "./theme.ts";
+
+startTheme();
 
 void mount(<App />);
