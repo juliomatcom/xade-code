@@ -848,30 +848,45 @@ fn rate_member(handle: &str, rate: Option<(f32, std::time::Instant)>) -> Session
 
 #[test]
 fn the_team_feed_shows_one_working_line_per_running_member() {
-    let mut a = rate_member("opus-1", None);
-    a.status = SessionStatus::Streaming;
-    a.thinking_tokens = Some(200);
-    let mut b = rate_member("sonnet-1", Some((195.0, std::time::Instant::now())));
-    b.status = SessionStatus::Streaming;
-    b.live_text = "writing b".into();
-    let idle = rate_member("neon", None);
-    let roles = vec![xade_core::MemberRole {
-        handle: "opus-1".into(),
-        role: "Reviewer".into(),
-    }];
-    let texts = painted_roles(MultiTab::Team, vec![a, b, idle], Vec::new(), roles);
-    let has = |needle: &str| texts.iter().any(|(t, _)| t == needle);
+    let paint = |writing: &str| {
+        let mut a = rate_member("opus-1", None);
+        a.status = SessionStatus::Streaming;
+        a.thinking_tokens = Some(200);
+        let mut b = rate_member("sonnet-1", Some((195.0, std::time::Instant::now())));
+        b.status = SessionStatus::Streaming;
+        b.live_text = writing.into();
+        let idle = rate_member("neon", None);
+        let roles = vec![xade_core::MemberRole {
+            handle: "opus-1".into(),
+            role: "Reviewer".into(),
+        }];
+        painted_roles(MultiTab::Team, vec![a, b, idle], Vec::new(), roles)
+    };
     let t = &crate::i18n::EN.chat;
-    assert!(has("opus-1") && has("Reviewer"), "{texts:?}");
-    assert!(has(t.working_thinking), "{texts:?}");
-    assert!(has("sonnet-1") && has("@sonnet-1"), "{texts:?}");
-    // The idle member is only its tab; the writing one has its text and no line.
-    let named = |name: &str| texts.iter().filter(|(t, _)| t == name).count();
-    assert_eq!((named("neon"), named("sonnet-1")), (1, 1), "{texts:?}");
+    let named = |texts: &[(String, egui::Rect)], name: &str| {
+        texts.iter().filter(|(text, _)| text == name).count()
+    };
+
+    // The idle member is only its tab.
+    let texts = paint("");
+    for name in ["opus-1", "sonnet-1"] {
+        assert_eq!(named(&texts, name), 2, "{texts:?}");
+    }
+    assert_eq!(named(&texts, "neon"), 1, "{texts:?}");
+    assert_eq!(named(&texts, "Reviewer"), 1, "{texts:?}");
+    assert_eq!(named(&texts, t.working_thinking), 1, "{texts:?}");
     assert!(
         !texts.iter().any(|(t, _)| t.contains("tok")),
         "no token counts or speed: {texts:?}"
     );
+
+    // One member writing leaves the tabs and its text, and no line.
+    let texts = paint("writing b");
+    assert_eq!(named(&texts, "@sonnet-1"), 2, "{texts:?}");
+    for name in ["opus-1", "sonnet-1", "neon"] {
+        assert_eq!(named(&texts, name), 1, "{texts:?}");
+    }
+    assert_eq!(named(&texts, t.working_thinking), 0, "{texts:?}");
 }
 
 #[test]

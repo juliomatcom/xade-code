@@ -1,6 +1,5 @@
-//! The working lines at the end of a chat: one per agent whose turn is running, from its start to
-//! its end, so the chat does not jump as the agent thinks, runs tools and writes. While an agent
-//! writes, its line draws nothing and keeps its space: the text already shows the work. A working
+//! The working lines at the end of a chat: one per agent whose turn is running. While any agent
+//! writes, there are none and they take no space: the text already shows the work. A working
 //! line's CLI icon hops in place over its shadow, squashing as it lands.
 
 use std::time::{Duration, Instant};
@@ -25,7 +24,7 @@ const SWEEP: f64 = 2.0;
 const BAND: f32 = 6.0;
 /// Seconds a label stays before another replaces it, so quick tools do not flicker.
 const HOLD: f64 = 1.0;
-/// Seconds without streamed text before a line is drawn again, so it does not blink between chunks.
+/// Seconds without streamed text before the lines are drawn again, so they do not blink.
 const QUIET: f64 = 1.0;
 /// Seconds the last lines stay after the team's last turn ends, covering a hand-off.
 const LINGER: f64 = 1.0;
@@ -200,17 +199,15 @@ impl Line {
 #[derive(Debug, Clone, Default)]
 struct Shown {
     lines: Vec<Line>,
-    /// Which of `lines` were last left undrawn.
-    blank: Vec<bool>,
-    /// The most lines at once since the chat was last idle: their space is kept.
-    rows: usize,
+    /// An agent was writing, so nothing was drawn.
+    writing: bool,
     seen: f64,
     idle_since: Option<f64>,
 }
 
-/// Draws the lines, nothing when no turn runs. With `linger`, the last lines stay for a moment
-/// after the last turn ends, so a hand-off between agents leaves no gap. It asks for frames only
-/// while on screen.
+/// Draws the lines, nothing when no turn runs or while any agent writes. With `linger`, the last
+/// lines stay for a moment after the last turn ends, so a hand-off between agents leaves no gap.
+/// It asks for frames only while on screen.
 pub fn show(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -225,10 +222,10 @@ pub fn show(
     }
     shown.seen = now;
     if !lines.is_empty() {
-        shown.rows = shown.rows.max(lines.len());
         shown.lines = lines;
         shown.idle_since = None;
     } else if !linger
+        || shown.writing
         || shown.lines.is_empty()
         || now - *shown.idle_since.get_or_insert(now) >= LINGER
     {
@@ -239,35 +236,30 @@ pub fn show(
     let linger_left = shown
         .idle_since
         .map(|since| Duration::from_secs_f64((LINGER - (now - since)).max(0.0)));
-    shown.blank.resize(shown.lines.len(), false);
-    // One height for a drawn, an off-screen and an empty row, whatever the chat's font size.
+    if linger_left.is_none() {
+        // Every line is asked: each remembers when its agent last wrote.
+        let writing = shown
+            .lines
+            .iter()
+            .filter_map(|line| hidden(ui, line, now))
+            .max();
+        shown.writing = writing.is_some();
+        if let Some(after) = writing {
+            ui.data_mut(|d| d.insert_temp(id, shown));
+            ui.ctx().request_repaint_after(after);
+            return;
+        }
+    }
+    // One height for a drawn and an off-screen row, whatever the chat's font size.
     let height = AVATAR.max(ui.text_style_height(&egui::TextStyle::Body) + 2.0);
     let mut redraw = linger_left;
     crate::settings::background::backed(ui, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = ROW_GAP;
-            for (i, (line, blank)) in shown.lines.iter().zip(&mut shown.blank).enumerate() {
-                let quiet_in = match linger_left {
-                    Some(_) => blank.then_some(None),
-                    None => {
-                        let hidden = hidden(ui, line, now);
-                        *blank = hidden.is_some();
-                        hidden
-                    }
-                };
-                let after = match quiet_in {
-                    Some(after) => {
-                        ui.allocate_space(vec2(AVATAR, height));
-                        after
-                    }
-                    None => row(ui, line, i, now, height),
-                };
-                if let Some(after) = after {
+            for (i, line) in shown.lines.iter().enumerate() {
+                if let Some(after) = row(ui, line, i, now, height) {
                     redraw = Some(redraw.map_or(after, |r| r.min(after)));
                 }
-            }
-            for _ in shown.lines.len()..shown.rows {
-                ui.allocate_space(vec2(AVATAR, height));
             }
         });
     });
@@ -277,19 +269,19 @@ pub fn show(
     }
 }
 
-/// Whether a line is left undrawn, and when to look again: while its agent writes, then for the
-/// rest of `QUIET`. A wait for the user shows at once.
-fn hidden(ui: &egui::Ui, line: &Line, now: f64) -> Option<Option<Duration>> {
+/// Whether this line's agent hides the lines, and when to look again: while it writes, then for
+/// the rest of `QUIET`. A wait for the user ends it at once.
+fn hidden(ui: &egui::Ui, line: &Line, now: f64) -> Option<Duration> {
     let id = Id::unique(("working_wrote", line.session));
     if line.writing {
         ui.data_mut(|d| d.insert_temp(id, (now, line.started)));
         // A stalled stream sends nothing, and the lines' state must not look abandoned.
-        return Some(Some(Duration::from_secs_f64(LINGER / 2.0)));
+        return Some(Duration::from_secs_f64(LINGER / 2.0));
     }
     let (wrote, turn): (f64, Option<Instant>) = ui.data_mut(|d| d.get_temp(id))?;
     let left = QUIET - (now - wrote);
     (turn == line.started && left > 0.0 && line.doing != Doing::Waiting)
-        .then(|| Some(Duration::from_secs_f64(left)))
+        .then(|| Duration::from_secs_f64(left))
 }
 
 /// The icon of line `i` at time `t`, hopping from where it rests: squashed on the floor, stretched
@@ -531,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_off_and_a_finished_teammate_leave_the_height_alone() {
+    fn a_hand_off_keeps_the_lines_and_a_finished_teammate_takes_no_space() {
         let ctx = egui::Context::default();
         let line = |handle: &str| {
             Line::of(&working(""))
@@ -540,13 +532,13 @@ mod tests {
         };
         let (_, two) = frame(&ctx, 1.0, vec![line("a"), line("b")], true);
         let (text, one) = frame(&ctx, 1.5, vec![line("b")], true);
-        assert_eq!(one, two);
+        assert!(one < two, "{one} {two}");
         assert!(!text.contains("a\n"), "{text}");
         let (text, gap) = frame(&ctx, 2.0, Vec::new(), true);
-        assert_eq!(gap, two);
+        assert_eq!(gap, one);
         assert!(text.contains("b\n"), "{text}");
         let (_, idle) = frame(&ctx, 2.9, Vec::new(), true);
-        assert_eq!(idle, two);
+        assert_eq!(idle, one);
         assert_eq!(frame(&ctx, 3.1, Vec::new(), true).1, 0.0);
     }
 
@@ -621,20 +613,33 @@ mod tests {
     }
 
     #[test]
-    fn a_line_is_undrawn_but_keeps_its_space_until_the_text_is_quiet() {
+    fn nothing_takes_space_until_the_text_is_quiet() {
         let ctx = egui::Context::default();
         let mut vm = working("");
         let at =
             |vm: &SessionVm, time| frame(&ctx, time, Line::of(vm).into_iter().collect(), false);
         let busy = Doing::Working.text();
-        let (text, tall) = at(&vm, 1.0);
-        assert!(text.contains(&busy), "{text}");
+        assert!(at(&vm, 1.0).0.contains(&busy));
         vm.live_text = "Hi".into();
-        assert_eq!(at(&vm, 1.1), (String::new(), tall));
+        assert_eq!(at(&vm, 1.1), (String::new(), 0.0));
         vm.live_text.clear();
-        assert_eq!(at(&vm, 1.9), (String::new(), tall));
+        assert_eq!(at(&vm, 1.9), (String::new(), 0.0));
         let (text, _) = at(&vm, 2.2);
         assert!(text.contains(&busy), "{text}");
+    }
+
+    #[test]
+    fn one_agent_writing_removes_every_line() {
+        let ctx = egui::Context::default();
+        let (mut a, mut b) = (working(""), working(""));
+        b.status = SessionStatus::NeedsApproval;
+        let at = |a: &SessionVm, time| {
+            let lines = [a, &b].into_iter().filter_map(Line::of).collect();
+            frame(&ctx, time, lines, true)
+        };
+        assert!(at(&a, 1.0).0.contains(&Doing::Waiting.text()));
+        a.live_text = "Hi".into();
+        assert_eq!(at(&a, 1.1), (String::new(), 0.0));
     }
 
     #[test]
@@ -643,13 +648,9 @@ mod tests {
         let mut vm = working("Hi");
         vm.activity = Activity::turn_started();
         let one = |vm: &SessionVm| Line::of(vm).into_iter().collect::<Vec<_>>();
-        let (_, tall) = frame(&ctx, 1.0, one(&vm), true);
+        frame(&ctx, 1.0, one(&vm), true);
         vm.live_text.clear();
-        for time in [1.2, 1.9, 2.15] {
-            let (text, height) = frame(&ctx, time, Vec::new(), true);
-            assert_eq!((text.as_str(), height), ("", tall), "at {time}");
-        }
-        assert_eq!(frame(&ctx, 2.25, Vec::new(), true).1, 0.0);
+        assert_eq!(frame(&ctx, 1.2, Vec::new(), true), (String::new(), 0.0));
 
         let mut next = working("");
         next.session.id = vm.session.id;

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.76.2 - 2027-01-02
+
+### Improvements 🙌
+- **Nothing under the reply while an agent writes**: the working lines, and the empty space they used to hold, are gone while any agent is writing its reply. They come back a second after the text stops.
+
 ## 0.76.1 - 2027-01-01
 
 ### New ✨
